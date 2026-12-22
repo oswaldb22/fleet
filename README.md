@@ -1,0 +1,120 @@
+# Fleet
+
+Fleet is a personal TypeScript CLI for managing named machines you own from any terminal. Bring an existing Linux host such as a Raspberry Pi, create EC2 instances in your AWS account, and open persistent tmux or Rex sessions on them for any repo. Your laptop may disconnect while remote work continues.
+
+## Status and requirements
+
+Fleet is a personal tool, shared as is. It works for its author's setup and makes no promise beyond that.
+
+- **Controller:** one Mac (developed on Apple Silicon). Secrets use the macOS Keychain.
+- **Build:** [Bun](https://bun.com) at the exact version pinned in `package.json`.
+- **Access:** OpenSSH. Created EC2 instances are reached over [Tailscale](https://tailscale.com) SSH, so they need a tailnet and an auth key.
+- **Hosts:** Linux with sshd and one session backend: tmux, or [Rex](https://www.superlogical.com/rex/docs/linux/remote-access), which is still a preview.
+- **AWS (optional):** the AWS CLI v2 and a profile of your own. Instances and their volumes are billed to your account.
+
+## Intended experience
+
+```sh
+fleet add home-pi --ssh me@home-pi --sessions tmux
+fleet create dev-1 --account work --preset browser --tailscale-auth-key-file ~/ts-dev-1.key
+fleet list
+fleet open dev-1 --session review
+fleet exec dev-1 --cwd /srv/projects/example -- pnpm test
+fleet forward dev-1 3000
+fleet copy ./.env.local dev-1:/srv/projects/example/.env.local
+fleet sync ~/.claude/skills dev-1:~/.claude/skills
+fleet sessions
+fleet stop dev-1
+fleet destroy dev-1 --confirm dev-1
+```
+
+`fleet --help` lists every command, and [docs/cli.md](docs/cli.md) is the full contract.
+
+## Install, upgrade and uninstall
+
+Fleet needs [Bun](https://bun.com) at the exact version pinned in `package.json` (`packageManager`), currently 1.4.5. Upgrade an older Bun with `bun upgrade` (official installer) or `brew upgrade bun` (Homebrew).
+
+```sh
+git clone https://github.com/oswaldb22/fleet.git && cd fleet
+bun install            # dev dependencies, from the lockfile
+bun run install:bin    # compile for this machine and install ~/.local/bin/fleet
+fleet --version
+```
+
+- **Upgrade:** pull, then run `bun run install:bin` again. It replaces the binary in place.
+- **Uninstall:** `rm ~/.local/bin/fleet ~/.config/fleet -r`. Fleet leaves nothing else behind, except the agent skill if `fleet init` installed it (`rm -r ~/.claude/skills/fleet`). Keychain items under the `fleet/` services, if you created any, are removed with Keychain Access.
+- Set `FLEET_INSTALL_DIR` to install somewhere other than `~/.local/bin`.
+
+The script is `install:bin` rather than `install` because Bun runs a root `install` script on every `bun install`.
+
+## Set up
+
+```sh
+fleet init
+```
+
+`fleet init` shows every setup step as done or missing: local tools, an AWS account, a preset, the defaults, hosts, the Tailscale key file, a secret set and the agent skill. At a terminal it then offers each missing step with a yes/no question and does it: it picks an AWS profile, writes a preset, records the default backend, preset and key file in `config.toml`, adds hosts by name and `user@host`, stores a token in Keychain with hidden input, and installs the agent skill. Answer `n` to skip a step; nothing remembers the answer, and a later `fleet init` offers it again. Steps already done are left alone.
+
+`fleet init --json` (or `--non-interactive`) prints the same checklist, asks nothing and changes nothing, so an agent can read what is left. Every step also has its own command (`fleet account add`, `fleet preset create`, `fleet add`, `fleet secrets set`); `init` runs the same operations.
+
+## The agent skill
+
+[skills/fleet/SKILL.md](skills/fleet/SKILL.md) teaches a coding agent on this Mac to reach every Fleet host: run a command, keep a long job in a session, move files, deliver secrets, and ask for more capacity. The file is embedded in the binary, and `fleet init` installs it for Claude Code at `~/.claude/skills/fleet/`. After an upgrade changes the skill, `fleet init` reports that the installed copy differs and asks before replacing it.
+
+For any other agent (Codex, Pi, Cursor, OpenCode and more), install the same folder with the
+open [skills](https://github.com/vercel-labs/skills) tool, from a clone of this repository:
+
+```sh
+DISABLE_TELEMETRY=1 npx skills add . -g --skill fleet -a codex pi
+```
+
+It needs Node 22.20 or newer. `npx skills check -g` says when that copy is behind; Fleet itself
+only tracks the copy it installed for Claude Code.
+
+## Development
+
+```sh
+bun run dev -- --help  # run from source
+bun run format         # rewrite files with Biome
+bun run check          # lint and format check
+bun run typecheck      # tsc, strict
+bun test               # offline: fake ssh, tmux, rex, aws and security; no network, no charges
+bun run build          # dist/fleet for this machine
+bun run build -- --target darwin-arm64 --outfile dist/fleet-darwin-arm64
+```
+
+`FLEET_TEST_BIN=$PWD/dist/fleet bun test` runs the CLI tests against a compiled binary instead of the source.
+
+## How it fits together
+
+```text
+Human in any terminal, or a coding agent
+          |
+     local fleet binary (one Mac)
+          +-- inventory, presets and secret references on the controller
+          +-- local AWS profile -> EC2 lifecycle through the aws CLI
+          +-- system SSH over Tailscale -> named Linux host
+          |        exec, copy, port forwarding
+          +-- session backend, one per host
+                   tmux: attaches in the terminal you are in
+                   Rex:  asks the Rex app to switch to the session
+```
+
+Each machine has one Fleet name and one session backend. A machine can hold many projects and sessions. The repo a session opens is optional. Infrastructure belongs to the user: Fleet runs on one Mac, talks to AWS with the user's own profile, and needs no control-plane service. A Linux host receives work with only sshd and its session backend installed.
+
+What `fleet open` does depends on the backend. On a tmux host it attaches in the current terminal. On a Rex host it asks the Rex app to select the session, because Rex has no command that attaches a remote session inside the current tab.
+
+## Documentation
+
+The files in `docs/` are the contract the code is built to. Coding agents start with [AGENTS.md](AGENTS.md).
+
+- [Command and agent contract](docs/cli.md)
+- [Architecture, storage and recovery](docs/architecture.md)
+- [Hosts, access, session backends and first boot](docs/hosts.md)
+- [AWS identity, Keychain and process secrets](docs/credentials.md)
+- [Build record: milestones, live checks, backlog and observed versions](docs/delivery.md)
+- [Primary sources and prior art](docs/references.md)
+
+## Contributing and licence
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Fleet is released under the [MIT licence](LICENSE).
