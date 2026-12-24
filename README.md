@@ -12,23 +12,108 @@ Fleet is a personal tool, shared as is. It works for its author's setup and make
 - **Hosts:** Linux with sshd and one session backend: tmux, or [Rex](https://www.superlogical.com/rex/docs/linux/remote-access), which is still a preview.
 - **AWS (optional):** the AWS CLI v2 and a profile of your own. Instances and their volumes are billed to your account.
 
-## Intended experience
+## Quick start
+
+After the [install](#install-upgrade-and-uninstall) below, register a machine you can already reach with `ssh`:
 
 ```sh
-fleet add home-pi --ssh me@home-pi --sessions tmux
-fleet create dev-1 --account work --preset browser --tailscale-auth-key-file ~/ts-dev-1.key
-fleet list
-fleet open dev-1 --session review
-fleet exec dev-1 --cwd /srv/projects/example -- pnpm test
-fleet forward dev-1 3000
-fleet copy ./.env.local dev-1:/srv/projects/example/.env.local
-fleet sync ~/.claude/skills dev-1:~/.claude/skills
-fleet sessions
+fleet add home-pi --ssh me@home-pi     # finds tmux or Rex on the host and records it
+fleet doctor home-pi                   # checks SSH and the session backend
+fleet open home-pi --session work      # creates the session if missing, then shows it
+fleet list                             # every machine, its state and whether SSH answers
+```
+
+The name `home-pi` is yours to choose, and every other command takes it. Nothing is installed on the host.
+
+## Examples
+
+### Run a command and get its exit status
+
+```sh
+fleet exec home-pi --cwd projects/example -- bun test
+```
+
+Output streams to your terminal and `fleet exec` exits with the command's own status.
+
+### Start a long job and close the laptop
+
+```sh
+fleet run home-pi --session build --cwd projects/example -- bun test
+# Started bun in tmux session build (build) on home-pi, created.
+# Wait for it with: fleet wait home-pi --session build
+
+fleet read home-pi --session build --lines 20      # look at it while it runs
+fleet wait home-pi --session build --timeout 600   # prints the last lines, exits with the job's status
+fleet close home-pi --session build --yes
+```
+
+`run` returns at once. The job lives in the session on the host, so `wait` can come from another terminal, or the next day.
+
+### Work in a session
+
+```sh
+fleet open home-pi --session review --cwd projects/example
+fleet send home-pi --session review "git status"   # types the line and presses Enter
+fleet read home-pi --session review
+fleet sessions                                     # sessions on every host
+```
+
+On a tmux host `open` attaches in the terminal you are in. On a Rex host it asks the Rex app to switch to the session.
+
+### Move files and reach a port
+
+```sh
+fleet copy ./.env.local home-pi:projects/example/.env.local
+fleet copy home-pi:projects/example/report.json -          # to stdout
+fleet sync ~/.claude/skills home-pi:~/.claude/skills --dry-run
+fleet forward home-pi 3000                                 # localhost:3000 until Ctrl-C
+```
+
+### Give a command a secret
+
+```sh
+fleet secrets set github GH_TOKEN                  # hidden prompt, stored in the macOS Keychain
+fleet exec home-pi --secrets github -- gh auth status
+```
+
+The value goes to the remote process over SSH's stdin. It is never put in an argument list or written to the host's disk.
+
+### Hand a ticket to a coding agent
+
+```sh
+fleet doctor home-pi --worker
+fleet worker start home-pi --repo projects/example --branch fix-login --brief ./brief.md
+fleet read home-pi --session fix-login
+```
+
+`worker start` makes a new branch and worktree in the host's clone, writes your brief there and starts Claude Code on it in a session named after the branch. `--agent codex` or `--agent pi` picks another agent.
+
+### Create and remove an EC2 instance
+
+```sh
+fleet create dev-1 --preset small --tailscale-auth-key-file ~/ts-dev-1.key --dry-run
+fleet create dev-1 --preset small --tailscale-auth-key-file ~/ts-dev-1.key
 fleet stop dev-1
+fleet start dev-1
 fleet destroy dev-1 --confirm dev-1
 ```
 
-`fleet --help` lists every command, and [docs/cli.md](docs/cli.md) is the full contract.
+The preset holds the launch settings; `fleet init` or `fleet preset create small` writes one. `--dry-run` checks the account, image, subnet and security group and creates nothing. A running instance and its volume are billed to your AWS account until `destroy`.
+
+### Call it from a script or an agent
+
+```sh
+fleet sessions --json
+fleet open home-pi --session review --field data.sessionId
+```
+
+Every command takes `--json` and prints one document, and never prompts:
+
+```json
+{"schemaVersion":1,"ok":true,"data":{"host":"home-pi","backend":"tmux","sessionId":"review","label":"review","created":false}}
+```
+
+A failure has `"ok":false` and an `error` with a stable `code`. The JSON above is shortened; [docs/cli.md](docs/cli.md) is the full contract, and `fleet --help` lists every command.
 
 ## Install, upgrade and uninstall
 
