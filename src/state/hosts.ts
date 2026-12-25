@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { Context } from "../context";
 import { FleetError, usageError } from "../errors";
+import type { ProviderName } from "../providers/provider";
 import { configError, readToml, writeToml } from "./files";
 import { withLock } from "./lock";
 import type { TomlTable } from "./toml";
@@ -9,7 +10,7 @@ export type Backend = "tmux" | "rex";
 export const BACKENDS: Backend[] = ["tmux", "rex"];
 
 export interface HostRecord {
-  provider: "ssh" | "aws";
+  provider: "ssh" | ProviderName;
   ownership: "adopted" | "created";
   ssh_target: string;
   sessions: Backend;

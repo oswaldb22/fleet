@@ -1,13 +1,14 @@
 import { join } from "node:path";
 import type { Context } from "../context";
 import { FleetError, usageError } from "../errors";
+import type { ProviderName } from "../providers/provider";
 import { configError, readToml, writeToml } from "./files";
 import { validateName } from "./hosts";
 import { withLock } from "./lock";
 import type { TomlTable } from "./toml";
 
 export interface AccountRecord {
-  provider: "aws";
+  provider: ProviderName;
   profile: string;
   /** The account the profile resolved to when it was recorded; mutations verify against it. */
   account_id?: string;

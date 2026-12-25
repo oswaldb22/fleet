@@ -6,12 +6,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Context } from "../context";
 import { expandHome } from "../context";
-import { FleetError, toFleetError, usageError } from "../errors";
-import { type AwsScope, aws, callerIdentity, guessArchitecture } from "../providers/aws";
-import { type AccountRecord, resolveAccount } from "../state/accounts";
+import { FleetError, usageError } from "../errors";
+import { providerFor } from "../providers";
+import type { CheckStatus, CreatePlan, PlanCheck, Scope } from "../providers/provider";
+import { resolveAccount } from "../state/accounts";
 import { BACKENDS, type Backend, loadHosts, validateName } from "../state/hosts";
-import { type AwsPreset, loadPreset, presetPath } from "../state/presets";
+import { loadPreset, presetPath } from "../state/presets";
 import { defaultAuthKeyFile, loadSettings, missingValue } from "../state/settings";
+
+export type { CheckStatus, CreatePlan, PlanCheck } from "../providers/provider";
 
 export interface CreateInput {
   name: string;
@@ -21,83 +24,6 @@ export interface CreateInput {
   authKeyFile?: string;
   dryRun: boolean;
 }
-
-export type CheckStatus = "passed" | "failed" | "unresolved";
-export interface PlanCheck {
-  id:
-    | "identity"
-    | "instance_type"
-    | "image"
-    | "architecture"
-    | "subnet"
-    | "security_group"
-    | "ssh_public_key"
-    | "setup_script";
-  status: CheckStatus;
-  observed: string;
-}
-
-export interface CreatePlan {
-  name: string;
-  account: { alias: string; provider: "aws"; profile: string; accountId: string | null };
-  region: string;
-  image: {
-    id: string;
-    architecture: string | null;
-    name: string | null;
-    rootDevice: string | null;
-  };
-  instanceType: { type: string; architecture: string | null };
-  subnet: { id: string; vpc: string | null; availabilityZone: string | null };
-  securityGroup: { id: string; name: string | null; inboundRules: number | null };
-  volume: { sizeGib: number; type: "gp3"; encrypted: true; deleteOnTermination: true };
-  instance: { imdsV2Required: true; keyPair: null; instanceRole: null };
-  ssh: { user: string; target: string; publicKey: string };
-  tailscale: { hostname: string; authKeyFile: string | null };
-  sessions: Backend;
-  setupScript: string | null;
-  chargeCategories: string[];
-  checks: PlanCheck[];
-  allocated: false;
-}
-
-function chargeCategories(p: AwsPreset): string[] {
-  return [
-    `EC2 instance hours for ${p.instance_type} in ${p.region}, while the instance runs`,
-    `EBS gp3 storage for ${p.disk_gib} GiB in ${p.region}, for as long as the volume exists, stopped or not`,
-    "Public IPv4 address hours while the instance runs, if the subnet assigns one",
-    "Data transfer out of AWS, by volume",
-  ];
-}
-
-function describeRule(rule: Record<string, unknown>): string {
-  const proto = rule.IpProtocol === "-1" ? "all traffic" : String(rule.IpProtocol ?? "?");
-  const ports =
-    rule.FromPort === undefined
-      ? ""
-      : rule.FromPort === rule.ToPort
-        ? ` port ${rule.FromPort}`
-        : ` ports ${rule.FromPort}-${rule.ToPort}`;
-  const sources = [
-    ...((rule.IpRanges as { CidrIp?: string }[] | undefined) ?? []).map((r) => r.CidrIp),
-    ...((rule.Ipv6Ranges as { CidrIpv6?: string }[] | undefined) ?? []).map((r) => r.CidrIpv6),
-    ...((rule.UserIdGroupPairs as { GroupId?: string }[] | undefined) ?? []).map((r) => r.GroupId),
-    ...((rule.PrefixListIds as { PrefixListId?: string }[] | undefined) ?? []).map(
-      (r) => r.PrefixListId,
-    ),
-  ].filter(Boolean);
-  return `${proto}${ports} from ${sources.join(", ") || "anywhere listed"}`;
-}
-
-/** Provider errors that mean "could not check", as opposed to "checked and wrong". */
-const UNRESOLVED = new Set([
-  "aws_no_credentials",
-  "aws_access_denied",
-  "aws_unreachable",
-  "aws_failed",
-  "aws_bad_output",
-  "timeout",
-]);
 
 function localFile(ctx: Context, path: string, base: string) {
   const expanded = expandHome(path, ctx.env);
@@ -138,14 +64,15 @@ export async function planCreate(ctx: Context, request: CreateInput): Promise<Cr
   }
   const { alias, record } = resolveAccount(ctx, input.account);
   const preset = loadPreset(ctx, input.preset);
-  const scope: AwsScope = { profile: record.profile, region: preset.region };
+  const provider = providerFor(record.provider);
+  const scope: Scope = { profile: record.profile, region: preset.region };
   const presetDir = dirname(presetPath(ctx, input.preset));
 
   const plan: CreatePlan = {
     name,
     account: {
       alias,
-      provider: "aws",
+      provider: provider.name,
       profile: record.profile,
       accountId: record.account_id ?? null,
     },
@@ -164,7 +91,7 @@ export async function planCreate(ctx: Context, request: CreateInput): Promise<Cr
     tailscale: { hostname: name, authKeyFile: input.authKeyFile ?? null },
     sessions,
     setupScript: preset.setup_script ?? null,
-    chargeCategories: chargeCategories(preset),
+    chargeCategories: provider.chargeCategories(preset),
     checks: [],
     allocated: false,
   };
@@ -191,10 +118,10 @@ export async function planCreate(ctx: Context, request: CreateInput): Promise<Cr
     );
   }
 
-  await providerChecks(ctx, scope, record, plan, check);
+  await provider.planChecks(ctx, scope, record, plan, check);
 
   // Architecture: the provider's answer, or else the instance family's.
-  const typeArch = plan.instanceType.architecture ?? guessArchitecture(preset.instance_type);
+  const typeArch = plan.instanceType.architecture ?? provider.architectureOf(preset.instance_type);
   const imageArch = plan.image.architecture;
   if (typeArch && imageArch && typeArch !== imageArch) {
     check(
@@ -214,108 +141,6 @@ export async function planCreate(ctx: Context, request: CreateInput): Promise<Cr
 
   refuseFailures(plan);
   return plan;
-}
-
-async function providerChecks(
-  ctx: Context,
-  scope: AwsScope,
-  record: AccountRecord,
-  plan: CreatePlan,
-  check: (id: PlanCheck["id"], status: CheckStatus, observed: string) => void,
-) {
-  const ids: PlanCheck["id"][] = ["identity", "instance_type", "image", "subnet", "security_group"];
-  try {
-    const identity = await callerIdentity(ctx, scope);
-    if (record.account_id && identity.account !== record.account_id) {
-      throw new FleetError(
-        "access",
-        "account_mismatch",
-        `Profile ${scope.profile} resolves to account ${identity.account}, not the recorded ${record.account_id}.`,
-        {
-          remedy: "Log in to the right account for this profile, or check the account reference.",
-          details: { recorded: record.account_id, resolved: identity.account },
-        },
-      );
-    }
-    plan.account.accountId = identity.account;
-    check("identity", "passed", `${identity.account} (${identity.arn})`);
-  } catch (error) {
-    const e = toFleetError(error);
-    if (!UNRESOLVED.has(e.code)) throw e; // An expired login is exit 5 with the re-login command.
-    for (const id of ids) check(id, "unresolved", e.message);
-    return;
-  }
-
-  const run = async (id: PlanCheck["id"], fn: () => Promise<string>) => {
-    try {
-      check(id, "passed", await fn());
-    } catch (error) {
-      const e = toFleetError(error);
-      if (e.code === "aws_not_found") check(id, "failed", e.message);
-      else if (UNRESOLVED.has(e.code)) check(id, "unresolved", e.message);
-      else throw e;
-    }
-  };
-  // biome-ignore lint/suspicious/noExplicitAny: aws prints untyped JSON; each field is checked where it is read.
-  type J = Record<string, any>;
-  await Promise.all([
-    run("instance_type", async () => {
-      const r = await aws<J>(ctx, scope, "ec2", "describe-instance-types", [
-        "--instance-types",
-        plan.instanceType.type,
-      ]);
-      const arches: string[] = r.InstanceTypes?.[0]?.ProcessorInfo?.SupportedArchitectures ?? [];
-      plan.instanceType.architecture = arches.includes("arm64") ? "arm64" : (arches[0] ?? null);
-      return `${plan.instanceType.type} (${arches.join(", ") || "architecture unknown"})`;
-    }),
-    run("image", async () => {
-      const r = await aws<J>(ctx, scope, "ec2", "describe-images", ["--image-ids", plan.image.id]);
-      const img = r.Images?.[0];
-      if (!img)
-        throw new FleetError(
-          "invalidInput",
-          "aws_not_found",
-          `${plan.image.id} does not exist in ${scope.region}.`,
-        );
-      plan.image.architecture = img.Architecture ?? null;
-      plan.image.name = img.Name ?? null;
-      plan.image.rootDevice = img.RootDeviceName ?? null;
-      return `${img.Name ?? plan.image.id} (${img.Architecture})`;
-    }),
-    run("subnet", async () => {
-      const r = await aws<J>(ctx, scope, "ec2", "describe-subnets", [
-        "--subnet-ids",
-        plan.subnet.id,
-      ]);
-      const sn = r.Subnets?.[0];
-      plan.subnet.vpc = sn?.VpcId ?? null;
-      plan.subnet.availabilityZone = sn?.AvailabilityZone ?? null;
-      return `${plan.subnet.id} in ${sn?.AvailabilityZone ?? "?"} (${sn?.VpcId ?? "?"})`;
-    }),
-    run("security_group", async () => {
-      const r = await aws<J>(ctx, scope, "ec2", "describe-security-groups", [
-        "--group-ids",
-        plan.securityGroup.id,
-      ]);
-      const sg = r.SecurityGroups?.[0] ?? {};
-      const inbound: J[] = sg.IpPermissions ?? [];
-      plan.securityGroup.name = sg.GroupName ?? null;
-      plan.securityGroup.inboundRules = inbound.length;
-      if (inbound.length > 0) {
-        throw new FleetError(
-          "invalidInput",
-          "security_group_has_inbound",
-          `Security group ${plan.securityGroup.id} allows inbound traffic: ${inbound.map(describeRule).join("; ")}.`,
-          {
-            remedy:
-              "Fleet hosts are reached over Tailscale only. Use a security group with no inbound rules.",
-            details: { securityGroup: plan.securityGroup.id, rules: inbound.map(describeRule) },
-          },
-        );
-      }
-      return `${plan.securityGroup.id} (${sg.GroupName ?? "?"}) has no inbound rules`;
-    }),
-  ]);
 }
 
 function refuseFailures(plan: CreatePlan) {
@@ -350,7 +175,7 @@ export function renderPlan(plan: CreatePlan): string {
     ),
     line(
       "instance type",
-      `${plan.instanceType.type} (${plan.instanceType.architecture ?? guessArchitecture(plan.instanceType.type) ?? "?"})`,
+      `${plan.instanceType.type} (${plan.instanceType.architecture ?? providerFor(plan.account.provider).architectureOf(plan.instanceType.type) ?? "?"})`,
     ),
     line(
       "subnet",

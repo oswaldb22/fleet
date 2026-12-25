@@ -5,19 +5,15 @@
 import { confirm } from "../cli/prompt";
 import type { Context } from "../context";
 import { FleetError, toFleetError, usageError } from "../errors";
-import type { AwsScope } from "../providers/aws";
+import { isProviderName, providerFor } from "../providers";
 import {
-  describeInstance,
-  envMs,
-  type InstanceView,
-  powerChange,
+  type MachineView,
+  type Provider,
+  type Scope,
   TAG_NAME,
   TAG_OWNER,
-  verifyAccount,
-  volumeExists,
-  waitFor,
-  waitForState,
-} from "../providers/ec2";
+} from "../providers/provider";
+import { envMs, waitFor, waitForState } from "../providers/wait";
 import { removeHostKeys } from "../provision/known-hosts";
 import { closeConnection } from "../ssh/transport";
 import { type AccountRecord, resolveAccount } from "../state/accounts";
@@ -40,14 +36,20 @@ export interface Managed {
   record: HostRecord;
   account: AccountRecord;
   alias: string;
-  scope: AwsScope;
+  provider: Provider;
+  scope: Scope;
   instanceId: string;
 }
 
 /** A binding Fleet can power and destroy: an EC2 instance. An SSH-only host exits 7. */
 export function managed(ctx: Context, name: string, verb: string): Managed {
   const record = getHost(ctx, name);
-  if (record.provider !== "aws" || !record.account || !record.region || !record.resource_id) {
+  if (
+    !isProviderName(record.provider) ||
+    !record.account ||
+    !record.region ||
+    !record.resource_id
+  ) {
     throw new FleetError(
       "unsupported",
       "not_managed",
@@ -64,6 +66,7 @@ export function managed(ctx: Context, name: string, verb: string): Managed {
     record,
     account,
     alias,
+    provider: providerFor(record.provider),
     scope: { profile: account.profile, region: record.region },
     instanceId: record.resource_id,
   };
@@ -109,16 +112,19 @@ export async function startHost(ctx: Context, rawName: string) {
   const name = validateName(rawName, "host name");
   const m = managed(ctx, name, "start");
   const result = await withLock(ctx, `host-${name}`, async () => {
-    await verifyAccount(ctx, m.scope, m.account.account_id);
-    let view = await describeInstance(ctx, m.scope, m.instanceId);
+    await m.provider.verifyAccount(ctx, m.scope, m.account.account_id);
+    let view = await m.provider.inspect(ctx, m.scope, m.instanceId);
     if (!view || view.state === "terminated" || view.state === "shutting-down") throw gone(m);
     if (view.state === "running") return { changed: false, view };
     if (view.state === "stopping")
-      view = await waitForState(ctx, m.scope, m.instanceId, ["stopped"]);
+      view = await waitForState(ctx, m.provider, m.scope, m.instanceId, ["stopped"]);
     if (view.state === "stopped") {
-      await powerChange(ctx, m.scope, "start", m.instanceId);
+      await m.provider.power(ctx, m.scope, "start", m.instanceId);
     }
-    return { changed: true, view: await waitForState(ctx, m.scope, m.instanceId, ["running"]) };
+    return {
+      changed: true,
+      view: await waitForState(ctx, m.provider, m.scope, m.instanceId, ["running"]),
+    };
   });
   const keptConnectionDiedWithTheStop = result.changed;
   if (keptConnectionDiedWithTheStop) await closeConnection(ctx, m.record.ssh_target);
@@ -142,8 +148,8 @@ export async function stopHost(ctx: Context, rawName: string, yes: boolean) {
   const name = validateName(rawName, "host name");
   const m = managed(ctx, name, "stop");
   return withLock(ctx, `host-${name}`, async () => {
-    await verifyAccount(ctx, m.scope, m.account.account_id);
-    const view = await describeInstance(ctx, m.scope, m.instanceId);
+    await m.provider.verifyAccount(ctx, m.scope, m.account.account_id);
+    const view = await m.provider.inspect(ctx, m.scope, m.instanceId);
     if (!view || view.state === "terminated" || view.state === "shutting-down") throw gone(m);
     const volume = `The root volume${view.volumeId ? ` ${view.volumeId}` : ""} persists while stopped and keeps billing for its storage.`;
     if (view.state === "stopped") {
@@ -184,9 +190,9 @@ export async function stopHost(ctx: Context, rawName: string, yes: boolean) {
         `Stopping ${name}, which has ${unknown ? "sessions Fleet could not read" : `${sessions.length} session(s)`},`,
       );
     }
-    await powerChange(ctx, m.scope, "stop", m.instanceId);
+    await m.provider.power(ctx, m.scope, "stop", m.instanceId);
     await closeConnection(ctx, m.record.ssh_target);
-    const after = await waitForState(ctx, m.scope, m.instanceId, ["stopped"]);
+    const after = await waitForState(ctx, m.provider, m.scope, m.instanceId, ["stopped"]);
     return {
       name,
       instanceId: m.instanceId,
@@ -216,9 +222,9 @@ export async function destroyHost(ctx: Context, rawName: string, confirmName: st
     if (m.record.ownership !== "created") {
       throw refused(m, `${name} is adopted: Fleet did not create it and never destroys it.`);
     }
-    const accountId = await verifyAccount(ctx, m.scope, m.account.account_id);
+    const accountId = await m.provider.verifyAccount(ctx, m.scope, m.account.account_id);
     let op = openOperation(ctx, name, "destroy");
-    const view = await describeInstance(ctx, m.scope, m.instanceId);
+    const view = await m.provider.inspect(ctx, m.scope, m.instanceId);
     const terminated = !view || view.state === "terminated";
     if (view && (view.tags[TAG_OWNER] !== "fleet" || view.tags[TAG_NAME] !== name)) {
       throw refused(m, `${m.instanceId} does not carry Fleet's ownership tag for ${name}.`);
@@ -250,17 +256,17 @@ export async function destroyHost(ctx: Context, rawName: string, confirmName: st
       saveOperation(ctx, op);
     }
     if (!terminated) {
-      await powerChange(ctx, m.scope, "terminate", m.instanceId);
+      await m.provider.power(ctx, m.scope, "terminate", m.instanceId);
       if (ctx.env.FLEET_TEST_CRASH_AT === "after-terminate") process.kill(process.pid, "SIGKILL");
     }
     await closeConnection(ctx, m.record.ssh_target);
-    await waitForState(ctx, m.scope, m.instanceId, ["terminated"]);
+    await waitForState(ctx, m.provider, m.scope, m.instanceId, ["terminated"]);
     if (volumeId) {
       await waitFor(
         ctx,
         { id: "volume_deleted", doing: "Deleting the root volume", done: "Root volume deleted" },
         envMs(ctx, "FLEET_BOOT_TIMEOUT_MS", 600_000),
-        async () => ((await volumeExists(ctx, m.scope, volumeId)) ? undefined : true),
+        async () => ((await m.provider.disk(ctx, m.scope, volumeId)) ? undefined : true),
         () =>
           new FleetError(
             "unavailable",
@@ -319,10 +325,10 @@ function refused(m: Managed, why: string): FleetError {
 /** Forget a binding. A managed instance that still exists needs confirmation, and is left running. */
 export async function removeManaged(ctx: Context, name: string, yes: boolean) {
   const m = managed(ctx, name, "remove");
-  let view: InstanceView | null = null;
+  let view: MachineView | null = null;
   let unknown: string | null = null;
   try {
-    view = await describeInstance(ctx, m.scope, m.instanceId);
+    view = await m.provider.inspect(ctx, m.scope, m.instanceId);
   } catch (error) {
     unknown = toFleetError(error).message;
   }
@@ -381,17 +387,12 @@ export async function importInstance(ctx: Context, req: ImportRequest) {
       "Usage: fleet add NAME --account A --id ID --region R --ssh TARGET",
     );
   }
-  if (!/^i-[0-9a-f]{8,17}$/.test(req.id))
-    throw usageError(
-      `${req.id} is not an EC2 instance ID.`,
-      "Use the ID from the EC2 console, such as i-0123456789abcdef0.",
-    );
-  if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(req.region))
-    throw usageError(`${req.region} is not an AWS region.`, "Use a region such as eu-west-3.");
   const { alias, record: account } = resolveAccount(ctx, req.account);
+  const provider = providerFor(account.provider);
+  provider.checkImportRef(req.id, req.region);
   const scope = { profile: account.profile, region: req.region };
-  await verifyAccount(ctx, scope, account.account_id);
-  const view = await describeInstance(ctx, scope, req.id);
+  await provider.verifyAccount(ctx, scope, account.account_id);
+  const view = await provider.inspect(ctx, scope, req.id);
   if (!view || view.state === "terminated") {
     throw new FleetError(
       "unknownTarget",
@@ -408,7 +409,13 @@ export async function importInstance(ctx: Context, req: ImportRequest) {
     name,
     ssh: req.ssh,
     sessions: req.sessions,
-    managed: { account: alias, region: req.region, resource_id: req.id, ownership },
+    managed: {
+      provider: provider.name,
+      account: alias,
+      region: req.region,
+      resource_id: req.id,
+      ownership,
+    },
   });
   return { ...result, ownership, providerState: view.state };
 }
@@ -419,9 +426,9 @@ export async function savePresetFrom(ctx: Context, rawName: string, from: string
   if (!from)
     throw usageError("--from HOST is required.", "Usage: fleet preset save NAME --from HOST");
   const m = managed(ctx, from, "read launch settings from");
-  const view = await describeInstance(ctx, m.scope, m.instanceId);
+  const view = await m.provider.inspect(ctx, m.scope, m.instanceId);
   if (!view || view.state === "terminated") throw gone(m);
-  const volume = view.volumeId ? await volumeExists(ctx, m.scope, view.volumeId) : null;
+  const volume = view.volumeId ? await m.provider.disk(ctx, m.scope, view.volumeId) : null;
   const created = loadOperations(ctx).find(
     (o: Operation) => o.kind === "create" && o.instance_id === m.instanceId,
   );
@@ -458,7 +465,7 @@ export async function providerState(
 ): Promise<{ state: string; uptimeSeconds: number | null; reason: string | null }> {
   try {
     const m = managed(ctx, name, "inspect");
-    const view = await describeInstance(ctx, m.scope, m.instanceId);
+    const view = await m.provider.inspect(ctx, m.scope, m.instanceId);
     if (!view)
       return { state: "missing", uptimeSeconds: null, reason: `${m.instanceId} does not exist` };
     const uptime =

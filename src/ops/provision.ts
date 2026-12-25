@@ -8,17 +8,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import { type Context, expandHome } from "../context";
 import { FleetError, toFleetError, usageError } from "../errors";
 import { step } from "../progress";
-import { type AwsScope, aws, callerIdentity } from "../providers/aws";
-import {
-  describeInstance,
-  envMs,
-  powerChange,
-  TAG_NAME,
-  TAG_OPERATION,
-  TAG_OWNER,
-  waitFor,
-  waitForState,
-} from "../providers/ec2";
+import { providerFor } from "../providers";
+import { type Provider, type Scope, TAG_NAME, TAG_OPERATION } from "../providers/provider";
+import { envMs, waitFor, waitForState } from "../providers/wait";
 import {
   appendHostKeys,
   checkHostKeys,
@@ -113,7 +105,7 @@ async function setState(
   await updateHosts(ctx, (hosts) => {
     const current = hosts[op.name];
     hosts[op.name] = {
-      provider: "aws",
+      provider: resolveAccount(ctx, op.account).record.provider,
       ownership: "created",
       account: op.account,
       region: op.region,
@@ -127,25 +119,11 @@ async function setState(
   });
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: aws prints untyped JSON; each field is checked where it is read.
-type Json = Record<string, any>;
-
-async function instancesByTag(
-  ctx: Context,
-  scope: AwsScope,
-  key: string,
-  value: string,
-): Promise<Json[]> {
-  const r = await aws<Json>(ctx, scope, "ec2", "describe-instances", [
-    "--filters",
-    `Name=tag:${key},Values=${value}`,
-    "Name=instance-state-name,Values=pending,running,stopping,stopped",
-  ]);
-  return (r.Reservations ?? []).flatMap((res: Json) => res.Instances ?? []);
+/** The cloud a create talks to: the account's provider, profile and the preset's region. */
+interface Cloud {
+  provider: Provider;
+  scope: Scope;
 }
-
-const tagOf = (instance: Json, key: string): string | undefined =>
-  (instance.Tags ?? []).find((t: Json) => t.Key === key)?.Value;
 
 export async function createHost(ctx: Context, flags: CreateInput): Promise<CreateResult> {
   const name = validateName(flags.name, "host name");
@@ -207,8 +185,10 @@ export async function createHost(ctx: Context, flags: CreateInput): Promise<Crea
       );
     }
 
-    const scope: AwsScope = { profile: account.profile, region: preset.region };
-    const identity = await callerIdentity(ctx, scope);
+    const provider = providerFor(account.provider);
+    const scope: Scope = { profile: account.profile, region: preset.region };
+    const cloud: Cloud = { provider, scope };
+    const identity = await provider.identity(ctx, scope);
     const expected = op?.account_id ?? account.account_id;
     if (expected && identity.account !== expected) {
       throw new FleetError(
@@ -224,7 +204,7 @@ export async function createHost(ctx: Context, flags: CreateInput): Promise<Crea
 
     if (op?.instance_id) {
       const gone = op.instance_id;
-      const view = await describeInstance(ctx, scope, gone);
+      const view = await provider.inspect(ctx, scope, gone);
       if (!view || view.state === "terminated" || view.state === "shutting-down") {
         await updateHosts(ctx, (hosts) => {
           if (hosts[name]?.resource_id === gone) delete hosts[name];
@@ -291,7 +271,7 @@ export async function createHost(ctx: Context, flags: CreateInput): Promise<Crea
         () =>
           allocate(
             ctx,
-            scope,
+            cloud,
             current,
             input.authKeyFile as string,
             presetPath(ctx, input.preset as string),
@@ -303,8 +283,8 @@ export async function createHost(ctx: Context, flags: CreateInput): Promise<Crea
     }
 
     try {
-      const keys = await verifyHostKey(ctx, scope, current);
-      await firstBoot(ctx, scope, current, resumed);
+      const keys = await verifyHostKey(ctx, cloud, current);
+      await firstBoot(ctx, cloud, current, resumed);
       let rexHost: string | null = null;
       if (sessions === "rex") {
         rexHost = await step(
@@ -384,12 +364,12 @@ function readAuthKey(file: string): string {
 /** Reconcile by tags, then (re)issue run-instances with the operation's client token. */
 async function allocate(
   ctx: Context,
-  scope: AwsScope,
+  { provider, scope }: Cloud,
   op: Operation,
   authKeyFile: string,
   presetFile: string,
 ): Promise<string> {
-  const ours = await instancesByTag(ctx, scope, TAG_OPERATION, op.operation_id);
+  const ours = await provider.findByTag(ctx, scope, TAG_OPERATION, op.operation_id);
   if (ours.length > 1) {
     throw new FleetError(
       "conflict",
@@ -397,22 +377,22 @@ async function allocate(
       `${ours.length} instances carry operation ${op.operation_id}.`,
       {
         remedy: "Inspect them in the EC2 console and terminate the extras; Fleet will not guess.",
-        details: { instanceIds: ours.map((i) => i.InstanceId) },
+        details: { instanceIds: ours.map((i) => i.id) },
       },
     );
   }
-  if (ours[0]) return ours[0].InstanceId as string;
-  const others = (await instancesByTag(ctx, scope, TAG_NAME, op.name)).filter(
-    (i) => tagOf(i, TAG_OPERATION) !== op.operation_id,
+  if (ours[0]) return ours[0].id;
+  const others = (await provider.findByTag(ctx, scope, TAG_NAME, op.name)).filter(
+    (i) => i.tags[TAG_OPERATION] !== op.operation_id,
   );
   if (others.length > 0) {
     throw new FleetError(
       "conflict",
       "name_in_use",
-      `Another Fleet instance named ${op.name} exists in ${scope.region}: ${others.map((i) => i.InstanceId).join(", ")}.`,
+      `Another Fleet instance named ${op.name} exists in ${scope.region}: ${others.map((i) => i.id).join(", ")}.`,
       {
         remedy: `Re-add it with fleet add ${op.name} --account ${op.account} --id ID --region ${scope.region}, or destroy it first.`,
-        details: { instanceIds: others.map((i) => i.InstanceId) },
+        details: { instanceIds: others.map((i) => i.id) },
       },
     );
   }
@@ -441,56 +421,18 @@ async function allocate(
     authKey,
     setupScript,
   });
-  const tags = [
-    { Key: TAG_OWNER, Value: "fleet" },
-    { Key: TAG_NAME, Value: op.name },
-    { Key: TAG_OPERATION, Value: op.operation_id },
-    { Key: "Name", Value: op.name },
-  ];
-  const created = await aws<Json>(
-    ctx,
-    scope,
-    "ec2",
-    "run-instances",
-    [
-      "--image-id",
-      String(r.image),
-      "--instance-type",
-      String(r.instance_type),
-      "--subnet-id",
-      String(r.subnet),
-      "--security-group-ids",
-      String(r.security_group),
-      "--count",
-      "1",
-      "--client-token",
-      op.operation_id,
-      "--metadata-options",
-      "HttpTokens=required,HttpEndpoint=enabled",
-      "--block-device-mappings",
-      JSON.stringify([
-        {
-          DeviceName: r.root_device,
-          Ebs: {
-            VolumeSize: r.disk_gib,
-            VolumeType: "gp3",
-            Encrypted: true,
-            DeleteOnTermination: true,
-          },
-        },
-      ]),
-      "--tag-specifications",
-      JSON.stringify([
-        { ResourceType: "instance", Tags: tags },
-        { ResourceType: "volume", Tags: tags },
-      ]),
-      "--user-data",
-      "file:///dev/stdin",
-    ],
-    { stdin: userData, deadlineMs: 120_000 },
-  );
-  const id = created.Instances?.[0]?.InstanceId;
-  if (typeof id !== "string") {
+  const id = await provider.launch(ctx, scope, {
+    name: op.name,
+    operationId: op.operation_id,
+    image: String(r.image),
+    instanceType: String(r.instance_type),
+    subnet: String(r.subnet),
+    securityGroup: String(r.security_group),
+    rootDevice: String(r.root_device),
+    diskGib: Number(r.disk_gib),
+    userData,
+  });
+  if (id === null) {
     throw new FleetError(
       "unavailable",
       "create_uncertain",
@@ -505,30 +447,13 @@ async function allocate(
   return id;
 }
 
-/** The newest console output. Older instance types have no --latest and get the buffered one. */
-async function consoleText(ctx: Context, scope: AwsScope, id: string): Promise<string> {
-  const read = async (extra: string[]) => {
-    const r = await aws<Json>(ctx, scope, "ec2", "get-console-output", [
-      "--instance-id",
-      id,
-      ...extra,
-    ]);
-    return String(r.Output ?? "");
-  };
-  try {
-    return await read(["--latest"]);
-  } catch {
-    return read([]);
-  }
-}
-
 /**
  * Stop on a first-boot failure that the console reports. A rejected auth key leaves a machine
  * nobody can reach, so the instance this create made is deleted before the error is raised.
  */
 async function failFromConsole(
   ctx: Context,
-  scope: AwsScope,
+  { provider, scope }: Cloud,
   op: Operation,
   text: string,
   only: "tailnet" | "any" = "any",
@@ -540,8 +465,8 @@ async function failFromConsole(
   if (has("tailscale-key-rejected")) {
     let deleted = true;
     try {
-      await powerChange(ctx, scope, "terminate", id);
-      await waitForState(ctx, scope, id, ["terminated"]);
+      await provider.power(ctx, scope, "terminate", id);
+      await waitForState(ctx, provider, scope, id, ["terminated"]);
       removeHostKeys(ctx, op.name);
       await updateHosts(ctx, (hosts) => {
         if (hosts[op.name]?.resource_id === id) delete hosts[op.name];
@@ -588,15 +513,15 @@ async function failFromConsole(
 }
 
 /** Wait for the console's host keys, check them against known_hosts and record them. */
-async function verifyHostKey(ctx: Context, scope: AwsScope, op: Operation): Promise<HostKey[]> {
+async function verifyHostKey(ctx: Context, cloud: Cloud, op: Operation): Promise<HostKey[]> {
+  const { provider, scope } = cloud;
   const id = op.instance_id as string;
   await waitFor(
     ctx,
     { id: "instance_running", doing: "Starting the instance", done: `Instance ${id} is running` },
     envMs(ctx, "FLEET_BOOT_TIMEOUT_MS", 600_000),
     async () => {
-      const r = await aws<Json>(ctx, scope, "ec2", "describe-instances", ["--instance-ids", id]);
-      const state = r.Reservations?.[0]?.Instances?.[0]?.State?.Name;
+      const state = (await provider.inspect(ctx, scope, id))?.state;
       if (state === "terminated" || state === "shutting-down") {
         throw new FleetError("conflict", "instance_terminated", `${id} is ${state}.`, {
           remedy: "Something outside Fleet ended it. Run the same create again to make a new one.",
@@ -622,9 +547,9 @@ async function verifyHostKey(ctx: Context, scope: AwsScope, op: Operation): Prom
     },
     envMs(ctx, "FLEET_CONSOLE_TIMEOUT_MS", 900_000),
     async () => {
-      const text = await consoleText(ctx, scope, id);
+      const text = await provider.consoleText(ctx, scope, id);
       const found = parseConsoleHostKeys(text);
-      await failFromConsole(ctx, scope, op, text, found.length > 0 ? "tailnet" : "any");
+      await failFromConsole(ctx, cloud, op, text, found.length > 0 ? "tailnet" : "any");
       return found.length > 0 ? found : undefined;
     },
     () =>
@@ -666,7 +591,8 @@ const BOOT_PROBE =
   'for f in base-done base-failed setup-done setup-failed; do [ -e "$HOME/.fleet/boot/$f" ] && echo "fleet-boot:$f"; done; true';
 
 /** Poll the first-boot markers over SSH. A failed setup is rerun once on a resumed create. */
-async function firstBoot(ctx: Context, scope: AwsScope, op: Operation, resumed: boolean) {
+async function firstBoot(ctx: Context, cloud: Cloud, op: Operation, resumed: boolean) {
+  const { provider, scope } = cloud;
   const target = String(op.request.ssh_target);
   const hasSetup = Boolean(op.request.setup_script);
   let unresolved = false;
@@ -705,9 +631,9 @@ async function firstBoot(ctx: Context, scope: AwsScope, op: Operation, resumed: 
     if (r.exitCode !== 0) {
       await failFromConsole(
         ctx,
-        scope,
+        cloud,
         op,
-        await consoleText(ctx, scope, op.instance_id as string),
+        await provider.consoleText(ctx, scope, op.instance_id as string),
       );
       return undefined;
     }

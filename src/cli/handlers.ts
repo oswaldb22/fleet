@@ -178,7 +178,8 @@ const list: Handler = async (ctx) => {
 
 const remove: Handler = async (ctx, args) => {
   const name = args.positionals[0] as string;
-  if (loadHosts(ctx)[name]?.provider === "aws") {
+  const provider = loadHosts(ctx)[name]?.provider;
+  if (provider && provider !== "ssh") {
     const data = await removeManaged(ctx, name, args.options.yes === true);
     const kept = data.retained.length
       ? ` Still in AWS and billing: ${data.retained.join("; ")}. Re-add it with ${data.reAdd}`
