@@ -212,10 +212,10 @@ export const COMMANDS: CommandSpec[] = [
   },
   {
     name: "account add",
-    usage: "fleet account add ALIAS --provider aws --profile PROFILE [--default]",
-    summary: "Record a reference to an AWS profile",
+    usage: "fleet account add ALIAS --provider aws|azure --profile PROFILE [--default]",
+    summary: "Record a reference to an AWS profile or an Azure subscription",
     positionals: [req("ALIAS")],
-    options: { provider: str("aws"), profile: str("PROFILE"), default: bool },
+    options: { provider: str("aws|azure"), profile: str("PROFILE"), default: bool },
   },
   {
     name: "account list",

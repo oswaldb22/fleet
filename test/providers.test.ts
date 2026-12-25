@@ -5,8 +5,9 @@ import { FleetError } from "../src/errors";
 import { isProviderName, PROVIDER_NAMES, providerFor } from "../src/providers";
 
 describe("the provider registry", () => {
-  test("aws is the one provider with a lifecycle", () => {
-    expect(PROVIDER_NAMES).toEqual(["aws"]);
+  test("aws and azure are the providers with a lifecycle", () => {
+    expect(PROVIDER_NAMES).toEqual(["aws", "azure"]);
+    expect(providerFor("azure").name).toBe("azure");
     expect(providerFor("aws").name).toBe("aws");
   });
 
@@ -14,8 +15,8 @@ describe("the provider registry", () => {
     expect(isProviderName("ssh")).toBe(false);
     expect(isProviderName("toString")).toBe(false);
     try {
-      providerFor("azure");
-      throw new Error("providerFor accepted azure");
+      providerFor("gcp");
+      throw new Error("providerFor accepted gcp");
     } catch (error) {
       expect(error).toBeInstanceOf(FleetError);
       expect((error as FleetError).code).toBe("unknown_provider");
@@ -26,7 +27,7 @@ describe("the provider registry", () => {
 describe("the provider seam", () => {
   // The guided preset and the init profile pick are still AWS forms; see docs/architecture.md.
   const allowed = new Set(["presets.ts", "setup.ts"]);
-  const adapters = /from "\.\.\/providers\/(aws|ec2|lookups)"/;
+  const adapters = /from "\.\.\/providers\/(aws|ec2|lookups|azure)"/;
 
   test("operations and commands reach a cloud only through the interface", () => {
     for (const dir of ["ops", "cli", "sessions", "state"]) {

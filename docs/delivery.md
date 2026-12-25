@@ -52,7 +52,7 @@ A workload check outside Fleet core. Clone a disposable branch on the VM, use th
 
 Cut by the design review. Each returns only when the user moves it into a milestone.
 
-- DigitalOcean and any other provider.
+- DigitalOcean and any provider other than AWS and Azure.
 - Stop-after-idle.
 - Minting Tailscale auth keys through the API, which would make `create` unattended and let `destroy` remove the tailnet node.
 - 1Password references.
@@ -228,3 +228,12 @@ First live use, by the user with an agent, with the user's go-ahead for each run
 - **Live, 2026-12-20, `build-pi` (Rex), with the user's go-ahead:** the same pass with the same results: `doctor` passed with both methods listed, `run` created a session, `wait` returned both lines and exit status 7 twice, and `close` left no record. The host's other sessions were untouched.
 - **Live, 2026-12-20, `home-pi` (Rex), with the user's go-ahead:** a `run` without `--cwd` started in the remote home and `--cwd .config` in that directory; a missing `--cwd` exited 2 with `remote_cwd_missing` and started nothing. A `run` while a job still ran exited 4 with `job_running` and the first job ended normally. `fleet read` showed the job's output while it ran, and `wait --timeout 2` on it exited 6 with `job_wait_timeout`. `close` left no session and no record.
 - Pending: nothing live.
+
+### Azure provider (offline, 2026-12-25)
+
+- **Built:** a second provider behind the `Provider` interface. `fleet account add --provider azure`, presets with an `[azure]` table, and `create`, `start`, `stop`, `destroy`, `remove`, `add --id`, `list` and `doctor` on Azure virtual machines through the installed `az`. The contract is in [hosts.md](hosts.md#first-boot-on-azure).
+- **Decisions:** no public address; `stop` deallocates; the OS disk and network interface are deleted with the machine; the host keys and first-boot marks are read through the VM agent, because `az vm create` cannot switch on boot diagnostics from the first second; presets are files, not guided questions.
+- **Checked locally, no login and no network:** the flags of every `az` call against the help of azure-cli 2.94.0, and in its source that `--custom-data /dev/stdin` reads stdin and that `vm show --show-details` reports `powerState`.
+- **Fakes:** a fake `az` with an inventory of machines and disks, the VM agent's answer, and scripted login, permission and first-boot failures.
+- Offline suite: 542 pass (Bun 1.4.5, macOS arm64).
+- **Pending live, each needing the user's go-ahead and a subscription:** `create --dry-run` (the six read-only checks and what `az` really prints for each); a billable `create` on a small size, to confirm custom data from stdin, the VM agent read of the host keys, the tailnet join and the tags; `stop`, `start` and `destroy`, with the resource group inventory checked afterwards; the error texts `az` prints for an expired login and a denied call.

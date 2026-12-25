@@ -47,7 +47,8 @@ function validateRecord(path: string, name: string, raw: unknown): HostRecord {
   if (typeof raw !== "object" || raw === null) throw bad("is not a table.");
   const r = raw as Record<string, unknown>;
   if (!NAME.test(name)) throw bad("is not a valid host name.");
-  if (r.provider !== "ssh" && r.provider !== "aws") throw bad('provider must be "ssh" or "aws".');
+  if (r.provider !== "ssh" && r.provider !== "aws" && r.provider !== "azure")
+    throw bad('provider must be "ssh", "aws" or "azure".');
   if (r.ownership !== "adopted" && r.ownership !== "created") {
     throw bad('ownership must be "adopted" or "created".');
   }

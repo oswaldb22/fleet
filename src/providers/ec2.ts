@@ -330,6 +330,16 @@ function checkImportRef(id: string, region: string) {
 
 export const awsProvider: Provider = {
   name: "aws",
+  words: { cloud: "AWS", console: "the EC2 console" },
+  accountId: { pattern: /^\d{12}$/, rule: "12 digits" },
+  profileWord: "an AWS CLI profile",
+  savesPresets: true,
+  planShape: (diskGib) => ({
+    volume: { sizeGib: diskGib, type: "gp3", encrypted: true, deleteOnTermination: true },
+    instance: { imdsV2Required: true, keyPair: null, instanceRole: null },
+    volumeLine: `${diskGib} GiB gp3, encrypted, deleted with the instance`,
+    instanceLine: "IMDSv2 required, no key pair, no instance role",
+  }),
   // Any region serves STS; the profile's own region is not needed for identity.
   accountIdentity: (ctx, profile) => callerIdentity(ctx, { profile, region: "us-east-1" }),
   identity: callerIdentity,

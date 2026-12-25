@@ -8,6 +8,7 @@
 # joins the tailnet under the Fleet name, then runs the preset's setup script once as the
 # SSH user. Progress markers go to ~USER/.fleet/boot/, which `fleet create` polls over SSH,
 # and to the console as `fleet-boot:` lines, which it reads while the machine is off the tailnet.
+# The same lines are kept in ~USER/.fleet/boot/console.
 set -euo pipefail
 
 NAME='__FLEET_NAME__'
@@ -20,7 +21,8 @@ HOME_DIR=$(getent passwd "$USER_NAME" | cut -d: -f6)
 BOOT="$HOME_DIR/.fleet/boot"
 install -d -m 700 -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/.fleet" "$BOOT"
 mark() { install -m 600 -o "$USER_NAME" -g "$USER_NAME" /dev/null "$BOOT/$1"; }
-say() { echo "fleet-boot:$1"; }
+# The same line goes to a file, for a provider whose console Fleet cannot read.
+say() { echo "fleet-boot:$1"; echo "fleet-boot:$1" >> "$BOOT/console"; }
 owned() { install -m 600 -o "$USER_NAME" -g "$USER_NAME" /dev/null "$1"; }
 base_failed() {
   rm -f "${KEY_FILE:-}"

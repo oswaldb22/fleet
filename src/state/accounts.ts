@@ -14,6 +14,15 @@ export interface AccountRecord {
   account_id?: string;
 }
 
+/** What a recorded account ID looks like, per provider. The adapters hold the same rule. */
+const ACCOUNT_ID: Record<ProviderName, { pattern: RegExp; rule: string }> = {
+  aws: { pattern: /^\d{12}$/, rule: "12 digits" },
+  azure: {
+    pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    rule: "a subscription ID",
+  },
+};
+
 export interface Accounts {
   default?: string;
   accounts: Record<string, AccountRecord>;
@@ -34,10 +43,12 @@ export function loadAccounts(ctx: Context): Accounts {
         `account ${alias}: ${problem}`,
         `Correct [accounts.${alias}] by hand, or remove it.`,
       );
-    if (r.provider !== "aws") throw bad('provider must be "aws".');
+    if (r.provider !== "aws" && r.provider !== "azure")
+      throw bad('provider must be "aws" or "azure".');
     if (typeof r.profile !== "string" || !r.profile) throw bad("profile is missing.");
-    if (r.account_id !== undefined && !/^\d{12}$/.test(String(r.account_id)))
-      throw bad("account_id must be 12 digits.");
+    const id = ACCOUNT_ID[r.provider];
+    if (r.account_id !== undefined && !id.pattern.test(String(r.account_id)))
+      throw bad(`account_id must be ${id.rule}.`);
     accounts[alias] = r as unknown as AccountRecord;
   }
   const def = typeof doc.default === "string" ? doc.default : undefined;

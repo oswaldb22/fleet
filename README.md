@@ -1,6 +1,6 @@
 # Fleet
 
-Fleet is a personal TypeScript CLI for managing named machines you own from any terminal. Bring an existing Linux host such as a Raspberry Pi, create EC2 instances in your AWS account, and open persistent tmux or Rex sessions on them for any repo. Your laptop may disconnect while remote work continues.
+Fleet is a personal TypeScript CLI for managing named machines you own from any terminal. Bring an existing Linux host such as a Raspberry Pi, create EC2 instances or Azure virtual machines in your own account, and open persistent tmux or Rex sessions on them for any repo. Your laptop may disconnect while remote work continues.
 
 ## Status and requirements
 
@@ -8,9 +8,10 @@ Fleet is a personal tool, shared as is. It works for its author's setup and make
 
 - **Controller:** one Mac (developed on Apple Silicon). Secrets use the macOS Keychain.
 - **Build:** [Bun](https://bun.com) at the exact version pinned in `package.json`.
-- **Access:** OpenSSH. Created EC2 instances are reached over [Tailscale](https://tailscale.com) SSH, so they need a tailnet and an auth key.
+- **Access:** OpenSSH. Created cloud machines are reached over [Tailscale](https://tailscale.com) SSH, so they need a tailnet and an auth key.
 - **Hosts:** Linux with sshd and one session backend: tmux, or [Rex](https://www.superlogical.com/rex/docs/linux/remote-access), which is still a preview.
 - **AWS (optional):** the AWS CLI v2 and a profile of your own. Instances and their volumes are billed to your account.
+- **Azure (optional):** the Azure CLI (`az`) and a subscription of your own. Built and tested offline; not yet run against a real subscription.
 
 ## Quick start
 
@@ -88,7 +89,7 @@ fleet read home-pi --session fix-login
 
 `worker start` makes a new branch and worktree in the host's clone, writes your brief there and starts Claude Code on it in a session named after the branch. `--agent codex` or `--agent pi` picks another agent.
 
-### Create and remove an EC2 instance
+### Create and remove a cloud machine
 
 ```sh
 fleet create dev-1 --preset small --tailscale-auth-key-file ~/ts-dev-1.key --dry-run
@@ -99,6 +100,8 @@ fleet destroy dev-1 --confirm dev-1
 ```
 
 The preset holds the launch settings; `fleet init` or `fleet preset create small` writes one. `--dry-run` checks the account, image, subnet and security group and creates nothing. A running instance and its volume are billed to your AWS account until `destroy`.
+
+Azure works the same way with `fleet account add cloud --provider azure --profile SUBSCRIPTION` and a preset file that holds an `[azure]` table; see [docs/hosts.md](docs/hosts.md#first-boot-on-azure).
 
 ### Call it from a script or an agent
 
@@ -163,7 +166,7 @@ bun run dev -- --help  # run from source
 bun run format         # rewrite files with Biome
 bun run check          # lint and format check
 bun run typecheck      # tsc, strict
-bun test               # offline: fake ssh, tmux, rex, aws and security; no network, no charges
+bun test               # offline: fake ssh, tmux, rex, aws, az and security; no network, no charges
 bun run build          # dist/fleet for this machine
 bun run build -- --target darwin-arm64 --outfile dist/fleet-darwin-arm64
 ```
@@ -178,6 +181,7 @@ Human in any terminal, or a coding agent
      local fleet binary (one Mac)
           +-- inventory, presets and secret references on the controller
           +-- local AWS profile -> EC2 lifecycle through the aws CLI
+          +-- local Azure login -> virtual machine lifecycle through the az CLI
           +-- system SSH over Tailscale -> named Linux host
           |        exec, copy, port forwarding
           +-- session backend, one per host
