@@ -4,7 +4,7 @@
  *   { "subscriptions": { "<name or id>": { "id": "<guid>", "noLogin": true, "expired": true,
  *                                           "denied": true } },
  *     "sizes": { "Standard_X": "Arm64" | "x64" }, "images": { "<urn>": "Arm64" | "x64" },
- *     "groups": ["rg"], "nsgs": { "<nsg name>": { "inbound": [{ "name": "ssh", ... }] } },
+ *     "groups": ["rg"], "nsgs": { "<nsg name>": { "inbound": [{ "name": "ssh", ... }], "denyAll": false } },
  *     "boot": { "base": "fail" | "none" | "key-rejected" | "tailscale-fail", "setup": "fail" },
  *     "agentDelay": 2, "diskLinger": 1, "hostKey": "...", "rules": [...] }
  * Unscripted subscriptions resolve to 11111111-2222-3333-4444-555555555555.
@@ -90,7 +90,10 @@ const IMAGES: Record<string, string> = {
   ...((s.images ?? {}) as Record<string, string>),
 };
 const GROUPS = (s.groups ?? ["fleet-rg"]) as string[];
-const NSGS = (s.nsgs ?? {}) as Record<string, { inbound?: Record<string, unknown>[] }>;
+const NSGS = (s.nsgs ?? {}) as Record<
+  string,
+  { inbound?: Record<string, unknown>[]; denyAll?: boolean }
+>;
 
 interface Vm {
   id: string;
@@ -251,14 +254,31 @@ switch (command) {
     out({
       id,
       name,
-      securityRules: (NSGS[name]?.inbound ?? []).map((r) => ({
-        direction: "Inbound",
-        access: "Allow",
-        protocol: "Tcp",
-        destinationPortRange: "22",
-        sourceAddressPrefix: "*",
-        ...r,
-      })),
+      securityRules: [
+        ...(NSGS[name]?.inbound ?? []).map((r) => ({
+          direction: "Inbound",
+          access: "Allow",
+          protocol: "Tcp",
+          destinationPortRange: "22",
+          sourceAddressPrefix: "*",
+          ...r,
+        })),
+        ...(NSGS[name]?.denyAll === false
+          ? []
+          : [
+              {
+                name: "deny-all-inbound",
+                direction: "Inbound",
+                access: "Deny",
+                priority: 4096,
+                protocol: "*",
+                sourceAddressPrefix: "*",
+                sourcePortRange: "*",
+                destinationAddressPrefix: "*",
+                destinationPortRange: "*",
+              },
+            ]),
+      ],
       defaultSecurityRules: [{ name: "AllowVnetInBound", direction: "Inbound", access: "Allow" }],
     });
     break;

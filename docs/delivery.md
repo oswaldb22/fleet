@@ -232,8 +232,8 @@ First live use, by the user with an agent, with the user's go-ahead for each run
 ### Azure provider (offline, 2026-12-25)
 
 - **Built:** a second provider behind the `Provider` interface. `fleet account add --provider azure`, presets with an `[azure]` table, and `create`, `start`, `stop`, `destroy`, `remove`, `add --id`, `list` and `doctor` on Azure virtual machines through the installed `az`. The contract is in [hosts.md](hosts.md#first-boot-on-azure).
-- **Decisions:** no public address; `stop` deallocates; the OS disk and network interface are deleted with the machine; the host keys and first-boot marks are read through the VM agent, because `az vm create` cannot switch on boot diagnostics from the first second; presets are files, not guided questions.
+- **Decisions:** no public address; `stop` deallocates; the OS disk and network interface are deleted with the machine; the host keys and first-boot marks are read through the VM agent, because `az vm create` cannot switch on boot diagnostics from the first second; presets are files, not guided questions; the network security group must hold a rule that denies all inbound traffic, because Azure's default rules admit the virtual network.
 - **Checked locally, no login and no network:** the flags of every `az` call against the help of azure-cli 2.94.0, and in its source that `--custom-data /dev/stdin` reads stdin and that `vm show --show-details` reports `powerState`.
 - **Fakes:** a fake `az` with an inventory of machines and disks, the VM agent's answer, and scripted login, permission and first-boot failures.
-- Offline suite: 542 pass (Bun 1.4.5, macOS arm64).
+- Offline suite: 543 pass (Bun 1.4.5, macOS arm64).
 - **Pending live, each needing the user's go-ahead and a subscription:** `create --dry-run` (the six read-only checks and what `az` really prints for each); a billable `create` on a small size, to confirm custom data from stdin, the VM agent read of the host keys, the tailnet join and the tags; `stop`, `start` and `destroy`, with the resource group inventory checked afterwards; the error texts `az` prints for an expired login and a denied call.

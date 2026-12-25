@@ -174,6 +174,17 @@ describe("azure create --dry-run", () => {
     expect(r.json.error.message).toContain("ssh: tcp ports 22 from *");
   });
 
+  test("a group that only relies on Azure's defaults is refused, with the rule to add", async () => {
+    env.scenario("az", { nsgs: { "fleet-no-inbound": { denyAll: false } } });
+    const r = await run(["create", "dev-1", "--preset", "small", "--dry-run", "--json"]);
+    expect(r.code).toBe(2);
+    expect(r.json.error.code).toBe("security_group_allows_vnet");
+    expect(r.json.error.details.remedy).toContain(
+      "az network nsg rule create --resource-group net-rg --nsg-name fleet-no-inbound --name deny-all-inbound",
+    );
+    expect(azCalls()).not.toContain("vm create");
+  });
+
   test("an x64 image on an Arm size is an architecture mismatch", async () => {
     expect(
       (await addPreset("mixed", { image: "Canonical:ubuntu-24_04-lts:server:latest" })).code,

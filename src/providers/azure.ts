@@ -298,7 +298,7 @@ async function launch(ctx: Context, scope: Scope, request: LaunchRequest): Promi
  * and returns its output. Until the agent answers, there is nothing to read yet.
  */
 const CONSOLE_SCRIPT =
-  "echo '-----BEGIN SSH HOST KEY KEYS-----'; cat /etc/ssh/ssh_host_*_key.pub; echo '-----END SSH HOST KEY KEYS-----'; cat /home/*/.fleet/boot/console 2>/dev/null; true";
+  "echo '-----BEGIN SSH HOST KEY KEYS-----'; cat /etc/ssh/ssh_host_*_key.pub; echo '-----END SSH HOST KEY KEYS-----'; cat /var/lib/fleet/console 2>/dev/null; true";
 
 async function consoleText(ctx: Context, scope: Scope, id: string): Promise<string> {
   try {
@@ -343,6 +343,21 @@ function describeRule(rule: Json): string {
   const ports = rule.destinationPortRange ?? (rule.destinationPortRanges ?? []).join(",") ?? "*";
   const from = rule.sourceAddressPrefix ?? (rule.sourceAddressPrefixes ?? []).join(",") ?? "*";
   return `${rule.name ?? "rule"}: ${String(rule.protocol ?? "*").toLowerCase()} ports ${ports || "*"} from ${from || "*"}`;
+}
+
+const any = (one: unknown, many: unknown) =>
+  one === "*" || (Array.isArray(many) && many.length === 1 && many[0] === "*");
+
+/** An inbound rule that denies every protocol, source, destination and port. */
+function deniesAll(rule: Json): boolean {
+  return (
+    String(rule.access).toLowerCase() === "deny" &&
+    rule.protocol === "*" &&
+    any(rule.sourceAddressPrefix, rule.sourceAddressPrefixes) &&
+    any(rule.sourcePortRange, rule.sourcePortRanges) &&
+    any(rule.destinationAddressPrefix, rule.destinationAddressPrefixes) &&
+    any(rule.destinationPortRange, rule.destinationPortRanges)
+  );
 }
 
 async function planChecks(
@@ -461,26 +476,40 @@ async function planChecks(
         "--ids",
         plan.securityGroup.id,
       ]);
-      const inbound: Json[] = (r.securityRules ?? []).filter(
-        (rule: Json) =>
-          String(rule.direction).toLowerCase() === "inbound" &&
-          String(rule.access).toLowerCase() === "allow",
+      const rules: Json[] = (r.securityRules ?? []).filter(
+        (rule: Json) => String(rule.direction).toLowerCase() === "inbound",
       );
+      const inbound = rules.filter((rule) => String(rule.access).toLowerCase() === "allow");
+      const name = r.name ?? plan.securityGroup.id;
       plan.securityGroup.name = r.name ?? null;
       plan.securityGroup.inboundRules = inbound.length;
       if (inbound.length > 0) {
         throw new FleetError(
           "invalidInput",
           "security_group_has_inbound",
-          `Network security group ${r.name ?? plan.securityGroup.id} allows inbound traffic: ${inbound.map(describeRule).join("; ")}.`,
+          `Network security group ${name} allows inbound traffic: ${inbound.map(describeRule).join("; ")}.`,
           {
             remedy:
-              "Fleet hosts are reached over Tailscale only. Use a network security group with no inbound allow rules of its own.",
+              "Fleet hosts are reached over Tailscale only. Use a network security group with no inbound allow rule.",
             details: { securityGroup: plan.securityGroup.id, rules: inbound.map(describeRule) },
           },
         );
       }
-      return `${r.name ?? plan.securityGroup.id} has no inbound allow rules of its own`;
+      // Azure's default rules let the virtual network and its load balancers in. Only a rule
+      // of the group's own that denies everything closes that, so the check asks for one.
+      if (!rules.some(deniesAll)) {
+        const group = plan.securityGroup.id.match(/\/resourceGroups\/([^/]+)/i)?.[1] ?? "GROUP";
+        throw new FleetError(
+          "invalidInput",
+          "security_group_allows_vnet",
+          `Network security group ${name} has no rule that denies all inbound traffic, so Azure's default rules let the rest of the virtual network reach the machine.`,
+          {
+            remedy: `Add one: az network nsg rule create --resource-group ${group} --nsg-name ${name} --name deny-all-inbound --priority 4096 --direction Inbound --access Deny --protocol '*' --source-address-prefixes '*' --source-port-ranges '*' --destination-address-prefixes '*' --destination-port-ranges '*'`,
+            details: { securityGroup: plan.securityGroup.id },
+          },
+        );
+      }
+      return `${name} denies all inbound traffic`;
     }),
   ]);
 }
