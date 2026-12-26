@@ -149,6 +149,7 @@ export async function createHost(ctx: Context, flags: CreateInput): Promise<Crea
     subnet: preset.subnet,
     security_group: preset.security_group,
     disk_gib: preset.disk_gib,
+    ...(preset.resource_group ? { resource_group: preset.resource_group } : {}),
     ssh_user: preset.ssh_user,
     ssh_target: `${preset.ssh_user}@${name}`,
     ssh_public_key: preset.ssh_public_key,
@@ -431,6 +432,9 @@ async function allocate(
     rootDevice: String(r.root_device),
     diskGib: Number(r.disk_gib),
     userData,
+    sshUser: String(r.ssh_user),
+    publicKey: publicKey.trim(),
+    ...(r.resource_group ? { resourceGroup: String(r.resource_group) } : {}),
   });
   if (id === null) {
     throw new FleetError(
@@ -580,7 +584,7 @@ async function verifyHostKey(ctx: Context, cloud: Cloud, op: Operation): Promise
   if (!ctx.json) {
     for (const k of fresh)
       ctx.io.stderr(
-        `  recorded host key for ${op.name}: ${fingerprint(k)} (from the EC2 console)\n`,
+        `  recorded host key for ${op.name}: ${fingerprint(k)} (from ${provider.words.console})\n`,
       );
   }
   await setState(ctx, op, "bootstrapping");

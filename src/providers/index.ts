@@ -1,9 +1,10 @@
 /** The registry of providers with a lifecycle. An SSH host has none. */
 import { FleetError } from "../errors";
+import { azureProvider } from "./azure";
 import { awsProvider } from "./ec2";
 import type { Provider, ProviderName } from "./provider";
 
-const PROVIDERS: Record<ProviderName, Provider> = { aws: awsProvider };
+const PROVIDERS: Record<ProviderName, Provider> = { aws: awsProvider, azure: azureProvider };
 
 export const PROVIDER_NAMES = Object.keys(PROVIDERS) as ProviderName[];
 

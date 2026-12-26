@@ -426,6 +426,18 @@ export async function savePresetFrom(ctx: Context, rawName: string, from: string
   if (!from)
     throw usageError("--from HOST is required.", "Usage: fleet preset save NAME --from HOST");
   const m = managed(ctx, from, "read launch settings from");
+  if (!m.provider.savesPresets) {
+    throw new FleetError(
+      "unsupported",
+      "preset_save_unsupported",
+      `Fleet cannot read a preset back from ${m.provider.words.cloud} machine ${from} yet.`,
+      {
+        remedy:
+          "Write the preset as a file and import it: fleet preset create NAME --from-file PATH.",
+        details: { host: from, provider: m.provider.name },
+      },
+    );
+  }
   const view = await m.provider.inspect(ctx, m.scope, m.instanceId);
   if (!view || view.state === "terminated") throw gone(m);
   const volume = view.volumeId ? await m.provider.disk(ctx, m.scope, view.volumeId) : null;

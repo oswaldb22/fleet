@@ -11,7 +11,7 @@ import { providerFor } from "../providers";
 import type { CheckStatus, CreatePlan, PlanCheck, Scope } from "../providers/provider";
 import { resolveAccount } from "../state/accounts";
 import { BACKENDS, type Backend, loadHosts, validateName } from "../state/hosts";
-import { loadPreset, presetPath } from "../state/presets";
+import { loadProviderPreset, presetPath } from "../state/presets";
 import { defaultAuthKeyFile, loadSettings, missingValue } from "../state/settings";
 
 export type { CheckStatus, CreatePlan, PlanCheck } from "../providers/provider";
@@ -63,8 +63,25 @@ export async function planCreate(ctx: Context, request: CreateInput): Promise<Cr
     });
   }
   const { alias, record } = resolveAccount(ctx, input.account);
-  const preset = loadPreset(ctx, input.preset);
+  const { provider: presetProvider, preset } = loadProviderPreset(ctx, input.preset);
+  if (presetProvider !== record.provider) {
+    throw new FleetError(
+      "invalidInput",
+      "preset_provider_mismatch",
+      `Preset ${input.preset} is for ${presetProvider}, but account ${alias} is ${record.provider}.`,
+      {
+        remedy: `Pass an account of ${presetProvider} with --account, or a preset written for ${record.provider}.`,
+        details: {
+          preset: input.preset,
+          presetProvider,
+          account: alias,
+          provider: record.provider,
+        },
+      },
+    );
+  }
   const provider = providerFor(record.provider);
+  const shape = provider.planShape(preset.disk_gib);
   const scope: Scope = { profile: record.profile, region: preset.region };
   const presetDir = dirname(presetPath(ctx, input.preset));
 
@@ -77,12 +94,13 @@ export async function planCreate(ctx: Context, request: CreateInput): Promise<Cr
       accountId: record.account_id ?? null,
     },
     region: preset.region,
+    ...(preset.resource_group ? { resourceGroup: preset.resource_group } : {}),
     image: { id: preset.image, architecture: null, name: null, rootDevice: null },
     instanceType: { type: preset.instance_type, architecture: null },
     subnet: { id: preset.subnet, vpc: null, availabilityZone: null },
     securityGroup: { id: preset.security_group, name: null, inboundRules: null },
-    volume: { sizeGib: preset.disk_gib, type: "gp3", encrypted: true, deleteOnTermination: true },
-    instance: { imdsV2Required: true, keyPair: null, instanceRole: null },
+    volume: shape.volume,
+    instance: shape.instance,
     ssh: {
       user: preset.ssh_user,
       target: `${preset.ssh_user}@${name}`,
@@ -162,6 +180,8 @@ function refuseFailures(plan: CreatePlan) {
 export function renderPlan(plan: CreatePlan): string {
   const line = (k: string, v: string) => `  ${k.padEnd(16)}${v}`;
   const mark = { passed: "ok", failed: "FAILED", unresolved: "unresolved" } as const;
+  const provider = providerFor(plan.account.provider);
+  const shape = provider.planShape(plan.volume.sizeGib);
   return [
     `Plan for ${plan.name} (dry run: nothing allocated)`,
     line(
@@ -169,13 +189,14 @@ export function renderPlan(plan: CreatePlan): string {
       `${plan.account.alias} (profile ${plan.account.profile}, ${plan.account.accountId ?? "account unresolved"})`,
     ),
     line("region", plan.region),
+    ...(plan.resourceGroup ? [line("resource group", plan.resourceGroup)] : []),
     line(
       "image",
       `${plan.image.id}${plan.image.name ? ` ${plan.image.name}` : ""} (${plan.image.architecture ?? "architecture unresolved"})`,
     ),
     line(
       "instance type",
-      `${plan.instanceType.type} (${plan.instanceType.architecture ?? providerFor(plan.account.provider).architectureOf(plan.instanceType.type) ?? "?"})`,
+      `${plan.instanceType.type} (${plan.instanceType.architecture ?? provider.architectureOf(plan.instanceType.type) ?? "?"})`,
     ),
     line(
       "subnet",
@@ -185,8 +206,8 @@ export function renderPlan(plan: CreatePlan): string {
       "security group",
       `${plan.securityGroup.id}${plan.securityGroup.inboundRules === 0 ? " (no inbound rules)" : ""}`,
     ),
-    line("volume", `${plan.volume.sizeGib} GiB gp3, encrypted, deleted with the instance`),
-    line("instance", "IMDSv2 required, no key pair, no instance role"),
+    line("volume", shape.volumeLine),
+    line("instance", shape.instanceLine),
     line("ssh", `${plan.ssh.target}, key ${plan.ssh.publicKey}`),
     line("tailscale", `hostname ${plan.tailscale.hostname}`),
     line("sessions", plan.sessions),

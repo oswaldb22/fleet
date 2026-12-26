@@ -5,9 +5,10 @@
 | Host | Identity | Fleet operations | Stop behavior |
 |---|---|---|---|
 | AWS EC2, EBS-backed On-Demand Linux | Account identity, region, instance ID | Create, start, inspect, stop, and destroy when Fleet created it | Compute stops. EBS persists and incurs storage charges. |
+| Azure virtual machine, managed OS disk | Subscription, location, the machine's resource ID | Create, start, inspect, stop, and destroy when Fleet created it | `stop` deallocates, so compute stops. The OS disk persists and incurs storage charges. |
 | Bring-your-own Linux host or Pi | SSH user, hostname/alias, verified host key | Register, inspect reachability, execute, copy, forward, manage sessions | Access-only. If offline, diagnose it. Fleet has no physical wake mechanism. |
 
-An EC2 instance may be adopted in access-only mode when the user supplies only SSH. Binding a provider identity is an explicit import. Each create, plan, stop or destroy shows the actual account, region, host and provider action. Fetch current provider metadata for image and instance-type validation. Avoid hardcoded prices. An estimate must label its region, resources and time assumptions.
+An EC2 instance or an Azure machine may be adopted in access-only mode when the user supplies only SSH. Binding a provider identity is an explicit import. Each create, plan, stop or destroy shows the actual account, region, host and provider action. Fetch current provider metadata for image and instance-type validation. Avoid hardcoded prices. An estimate must label its region, resources and time assumptions.
 
 ## Access
 
@@ -64,6 +65,37 @@ Enrollment uses a one-off Tailscale auth key that the user generates in the admi
 Before first use Fleet reads the instance's SSH host key from the EC2 console output through the AWS API and appends it to the user's `~/.ssh/known_hosts`, so Rex, scp and other tools trust the host too. Fleet never accepts an unseen key. A mismatch, including the name resolving to an older machine, is an error. JSON mode reports host verification required and accepts nothing.
 
 For `--sessions rex`, once SSH is verified Fleet runs `rex server install ssh://USER@NAME` from the controller. Rex reaches the host through that SSH address; the host gets no second tailnet node.
+
+## First boot on Azure
+
+Built against a fake `az` and not yet run against a real subscription; see [delivery.md](delivery.md).
+
+The same first-boot script, tailnet enrollment and host-key rule apply. What differs:
+
+- **Account.** `fleet account add ALIAS --provider azure --profile SUBSCRIPTION` records a subscription by ID or name. Fleet runs the installed `az` with `--subscription`, and `az login` is the user's to run.
+- **Preset.** An `[azure]` table, written as a file and imported with `fleet preset create NAME --from-file PATH`. The guided questions are for AWS only.
+
+  ```toml
+  schema_version = 1
+  [azure]
+  region = "westeurope"
+  resource_group = "fleet-rg"
+  instance_type = "Standard_B2pls_v2"
+  image = "Canonical:ubuntu-24_04-lts:server-arm64:latest"
+  subnet = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/net-rg/providers/Microsoft.Network/virtualNetworks/fleet-vnet/subnets/private"
+  security_group = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/net-rg/providers/Microsoft.Network/networkSecurityGroups/fleet-no-inbound"
+  disk_gib = 64
+  ssh_user = "ubuntu"
+  ssh_public_key = "~/.ssh/id_ed25519.pub"
+  ```
+
+- **What the user prepares once.** The resource group, a subnet and a network security group that has no inbound allow rule and one rule that denies all inbound traffic. Azure's default rules let the rest of the virtual network reach a machine, so an empty group is not closed; `create` refuses one (`security_group_allows_vnet`) and prints the `az network nsg rule create` command that adds the rule. The subnet needs a way out to the internet (a NAT gateway, for example), because the machine has no public address and first boot downloads Tailscale.
+- **What Fleet creates.** One `az vm create`: the machine, its managed OS disk and one network interface, with no public address, SSH-key login only and no managed identity. The disk and the interface are set to be deleted with the machine. The first-boot script is the custom data, read from stdin, so the auth key is never in an argument.
+- **Identity.** The machine's ID is its full resource ID, which carries the resource group. `fleet add NAME --account A --id ID --region LOCATION --ssh TARGET` imports one.
+- **Host keys.** Azure has no console output Fleet can rely on from the first second, so Fleet asks the VM agent (`az vm run-command invoke`) for the host's public keys and the first-boot marks, which first boot keeps in the root-only `/var/lib/fleet/console`. It goes through Azure's control plane, as the EC2 console read goes through the AWS API, and not over the SSH path being verified.
+- **Stop.** `fleet stop` deallocates the machine, which ends the compute charge. A machine that was stopped inside the guest, and is still billed, reads as `stopped` too; `fleet start` starts either.
+- **Destroy.** `az vm delete`, then a wait until the OS disk is gone.
+- **Not there yet.** `preset save --from` exits 7 (`preset_save_unsupported`), `fleet list` shows no uptime, and `fleet init` does not offer Azure accounts.
 
 As built in ticket 2a.2:
 

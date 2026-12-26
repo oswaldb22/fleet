@@ -1,6 +1,6 @@
 /**
  * Offline test harness: runs the real fleet CLI as a child process with a temporary
- * home, a temporary config directory and fake ssh, tmux, rex, aws, security and rsync first on PATH.
+ * home, a temporary config directory and fake ssh, tmux, rex, aws, az, security and rsync first on PATH.
  *
  * Set FLEET_TEST_BIN to a compiled binary to run the suite against it instead of the source.
  */
@@ -25,6 +25,7 @@ export const FAKE_PROGRAMS = [
   "tmux",
   "rex",
   "aws",
+  "az",
   "security",
   "tailscale",
   "rsync",

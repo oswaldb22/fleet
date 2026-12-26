@@ -1,6 +1,7 @@
 import { ask } from "../cli/prompt";
 import type { Context } from "../context";
 import { FleetError, toFleetError, usageError } from "../errors";
+import { PROVIDER_NAMES } from "../providers";
 import { type AwsScope, guessArchitecture } from "../providers/aws";
 import {
   type Architecture,
@@ -11,15 +12,18 @@ import {
   listSubnets,
   type SubnetOffer,
 } from "../providers/lookups";
+import type { ProviderName } from "../providers/provider";
 import { resolveAccount } from "../state/accounts";
 import { readToml } from "../state/files";
 import { validateName } from "../state/hosts";
 import { withLock } from "../state/lock";
 import {
   type AwsPreset,
-  loadPreset,
+  loadProviderPreset,
   PRESET_FIELDS,
+  presetFields,
   presetPath,
+  readPresetDoc,
   readPresetFile,
   validatePreset,
   writePreset,
@@ -212,13 +216,14 @@ export async function createPreset(
 ) {
   const name = validateName(rawName, "preset name");
   let preset: AwsPreset;
+  let provider: ProviderName = "aws";
   if (fromFile !== undefined) {
     if (account !== undefined)
       throw usageError(
         "--account does not go with --from-file.",
         "--account chooses the account the guided questions look values up in; a file needs none.",
       );
-    preset = readPresetFile(fromFile);
+    ({ provider, preset } = readPresetFile(fromFile));
   } else if (ctx.interactive) {
     if (account !== undefined) resolveAccount(ctx, account);
     preset = await guide(ctx, name, account);
@@ -232,8 +237,8 @@ export async function createPreset(
   await withLock(ctx, "config", async () => {
     const existing = readToml(path);
     if (existing) {
-      const current = validatePreset(path, existing);
-      if (same(current, preset)) return;
+      const current = readPresetDoc(path, existing);
+      if (current.provider === provider && same(current.preset, preset)) return;
       throw new FleetError(
         "conflict",
         "preset_exists",
@@ -244,20 +249,27 @@ export async function createPreset(
         },
       );
     }
-    writePreset(ctx, name, preset);
+    writePreset(ctx, name, preset, provider);
   });
-  return { name, file: path, aws: preset };
+  return { name, file: path, [provider]: preset } as PresetView;
 }
 
-export function showPreset(ctx: Context, rawName: string) {
+/** A preset as commands report it: its settings under its provider's name. */
+export type PresetView = { name: string; file: string } & Partial<Record<ProviderName, AwsPreset>>;
+
+export function showPreset(ctx: Context, rawName: string): PresetView {
   const name = validateName(rawName, "preset name");
-  return { name, file: presetPath(ctx, name), aws: loadPreset(ctx, name) };
+  const { provider, preset } = loadProviderPreset(ctx, name);
+  return { name, file: presetPath(ctx, name), [provider]: preset } as PresetView;
 }
 
-export function renderPreset(p: { name: string; file: string; aws: AwsPreset }): string {
-  const width = Math.max(...PRESET_FIELDS.map((f) => f.key.length));
-  const lines = PRESET_FIELDS.filter((f) => p.aws[f.key] !== undefined).map(
-    (f) => `  ${f.key.padEnd(width)}  ${String(p.aws[f.key])}`,
-  );
+export function renderPreset(p: PresetView): string {
+  const provider = PROVIDER_NAMES.find((name) => p[name] !== undefined) ?? "aws";
+  const preset = p[provider] as AwsPreset;
+  const fields = presetFields(provider);
+  const width = Math.max(...fields.map((f) => f.key.length));
+  const lines = fields
+    .filter((f) => preset[f.key] !== undefined)
+    .map((f) => `  ${f.key.padEnd(width)}  ${String(preset[f.key])}`);
   return `preset ${p.name} (${p.file})\n${lines.join("\n")}`;
 }

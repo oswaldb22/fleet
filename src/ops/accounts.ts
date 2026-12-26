@@ -25,19 +25,30 @@ export async function addAccount(ctx: Context, input: AddAccountInput) {
       `Use --provider ${PROVIDER_NAMES.join(" or --provider ")}.`,
     );
   }
+  const provider = providerFor(input.provider);
+  const aws = provider.name === "aws";
   if (!input.profile)
-    throw usageError("--profile is required.", "Name an AWS CLI profile: --profile PROFILE.");
+    throw usageError(
+      "--profile is required.",
+      aws
+        ? "Name an AWS CLI profile: --profile PROFILE."
+        : `Name ${provider.profileWord}: --profile SUBSCRIPTION.`,
+    );
   if (!/^[A-Za-z0-9_.+@-]{1,64}$/.test(input.profile)) {
     throw usageError(
-      `${input.profile} is not a valid AWS profile name.`,
-      "Use the profile's name from ~/.aws/config.",
+      aws
+        ? `${input.profile} is not a valid AWS profile name.`
+        : `${input.profile} is not ${provider.profileWord} Fleet can pass safely.`,
+      aws
+        ? "Use the profile's name from ~/.aws/config."
+        : "Use the subscription ID from az account list.",
     );
   }
   const record: AccountRecord = { provider: input.provider, profile: input.profile };
   let warning: string | undefined;
   try {
-    const identity = await providerFor(input.provider).accountIdentity(ctx, input.profile);
-    if (/^\d{12}$/.test(identity.account)) record.account_id = identity.account;
+    const identity = await provider.accountIdentity(ctx, input.profile);
+    if (provider.accountId.pattern.test(identity.account)) record.account_id = identity.account;
   } catch (error) {
     const e = toFleetError(error);
     if (e.code === "tool_missing") throw e;

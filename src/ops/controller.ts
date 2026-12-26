@@ -1,5 +1,6 @@
 import type { Context } from "../context";
 import { FleetError } from "../errors";
+import { loadAccounts } from "../state/accounts";
 
 export interface ToolReport {
   program: string;
@@ -17,8 +18,16 @@ const PROBES: { program: string; args: string[] }[] = [
 
 /** Start each system tool with a local version probe. Nothing here touches the network. */
 export async function probeTools(ctx: Context): Promise<ToolReport[]> {
+  // az is asked for only once an azure account exists, so others never see it reported missing.
+  let probes = PROBES;
+  try {
+    if (Object.values(loadAccounts(ctx).accounts).some((a) => a.provider === "azure"))
+      probes = [...PROBES, { program: "az", args: ["version", "--output", "tsv"] }];
+  } catch {
+    // A broken accounts file is reported by the commands that need it.
+  }
   return Promise.all(
-    PROBES.map(async ({ program, args }): Promise<ToolReport> => {
+    probes.map(async ({ program, args }): Promise<ToolReport> => {
       const path = ctx.runner.which(program);
       if (!path) return { program, path: null, version: null, error: "not found on PATH" };
       try {

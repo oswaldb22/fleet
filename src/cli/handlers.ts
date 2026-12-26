@@ -40,6 +40,7 @@ import { canOffer, setup } from "../ops/setup";
 import { planSync, renderSync, sync } from "../ops/sync";
 import { startWorker } from "../ops/worker";
 import { formatDuration, timed } from "../progress";
+import { providerFor } from "../providers";
 import { loadHosts } from "../state/hosts";
 import { VERSION } from "../version";
 import type { ParsedCommand } from "./args";
@@ -180,9 +181,10 @@ const remove: Handler = async (ctx, args) => {
   const name = args.positionals[0] as string;
   const provider = loadHosts(ctx)[name]?.provider;
   if (provider && provider !== "ssh") {
+    const cloud = providerFor(provider).words.cloud;
     const data = await removeManaged(ctx, name, args.options.yes === true);
     const kept = data.retained.length
-      ? ` Still in AWS and billing: ${data.retained.join("; ")}. Re-add it with ${data.reAdd}`
+      ? ` Still in ${cloud} and billing: ${data.retained.join("; ")}. Re-add it with ${data.reAdd}`
       : "";
     return { data, human: `Removed ${name} from Fleet.${kept}` };
   }
@@ -393,7 +395,7 @@ const accountAdd: Handler = async (ctx, args) => {
   if (data.warning && !ctx.json) ctx.io.stderr(`warning: ${data.warning}\n`);
   return {
     data,
-    human: `Added account ${data.alias} (aws profile ${data.profile}, ${account})${data.default ? ", the default" : ""}`,
+    human: `Added account ${data.alias} (${data.provider === "aws" ? "aws profile" : `${data.provider} subscription`} ${data.profile}, ${account})${data.default ? ", the default" : ""}`,
   };
 };
 

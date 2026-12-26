@@ -54,6 +54,11 @@ export interface LaunchRequest {
   rootDevice: string;
   diskGib: number;
   userData: string;
+  /** The SSH user and public key, for a provider that wants them at allocation. */
+  sshUser: string;
+  publicKey: string;
+  /** Where the machine goes, for a provider that groups resources. */
+  resourceGroup?: string;
 }
 
 export type CheckStatus = "passed" | "failed" | "unresolved";
@@ -65,6 +70,7 @@ export interface PlanCheck {
     | "architecture"
     | "subnet"
     | "security_group"
+    | "resource_group"
     | "ssh_public_key"
     | "setup_script";
   status: CheckStatus;
@@ -75,6 +81,7 @@ export interface CreatePlan {
   name: string;
   account: { alias: string; provider: ProviderName; profile: string; accountId: string | null };
   region: string;
+  resourceGroup?: string;
   image: {
     id: string;
     architecture: string | null;
@@ -84,8 +91,9 @@ export interface CreatePlan {
   instanceType: { type: string; architecture: string | null };
   subnet: { id: string; vpc: string | null; availabilityZone: string | null };
   securityGroup: { id: string; name: string | null; inboundRules: number | null };
-  volume: { sizeGib: number; type: "gp3"; encrypted: true; deleteOnTermination: true };
-  instance: { imdsV2Required: true; keyPair: null; instanceRole: null };
+  volume: { sizeGib: number; type: string; encrypted: true; deleteOnTermination: true };
+  /** Fixed properties of the machine, in the provider's own terms. */
+  instance: Record<string, boolean | string | null>;
   ssh: { user: string; target: string; publicKey: string };
   tailscale: { hostname: string; authKeyFile: string | null };
   sessions: Backend;
@@ -98,10 +106,18 @@ export interface CreatePlan {
 export type RecordCheck = (id: PlanCheck["id"], status: CheckStatus, observed: string) => void;
 
 /** The providers with a lifecycle. Adding one means an adapter and an entry in the registry. */
-export type ProviderName = "aws";
+export type ProviderName = "aws" | "azure";
 
 export interface Provider {
   readonly name: ProviderName;
+  /** How messages name the cloud, and where the host keys of a new machine are read. */
+  readonly words: { cloud: string; console: string };
+  /** What an account ID looks like, so a recorded one can be checked. */
+  readonly accountId: { pattern: RegExp; rule: string };
+  /** What `--profile` names for this provider, in an error's words. */
+  readonly profileWord: string;
+  /** Whether a bound machine's launch settings can be read back into a preset. */
+  readonly savesPresets: boolean;
 
   /** Who the profile is, when no region is known yet. */
   accountIdentity(ctx: Context, profile: string): Promise<Identity>;
@@ -135,6 +151,13 @@ export interface Provider {
   ): Promise<void>;
   /** The CPU architecture a machine size implies, when its name tells. */
   architectureOf(instanceType: string): "arm64" | "x86_64" | null;
+  /** The disk and machine properties every create uses, and how a plan words them. */
+  planShape(diskGib: number): {
+    volume: CreatePlan["volume"];
+    instance: CreatePlan["instance"];
+    volumeLine: string;
+    instanceLine: string;
+  };
   /** What a machine made from the preset is billed for, in words. */
   chargeCategories(preset: AwsPreset): string[];
   /** Refuse a machine ID or region that cannot be this provider's, with exit 2. */
