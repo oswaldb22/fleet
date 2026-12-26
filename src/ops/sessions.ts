@@ -118,7 +118,7 @@ export async function openSession(ctx: Context, req: OpenRequest): Promise<OpenD
   const host = hostRef(ctx, name);
   const label = validateName(req.label ?? DEFAULT_LABEL, "session label");
   const plan = planSecretsBeforeAnyRemoteCall(ctx, host, req.secrets);
-  if (host.record.provider === "aws") await startIfStopped(ctx, host.name, req.start === true);
+  if (host.record.provider !== "ssh") await startIfStopped(ctx, host.name, req.start === true);
   const backend = backendFor(host);
 
   const { session, created } = await withLock(ctx, `host-${host.name}`, () =>

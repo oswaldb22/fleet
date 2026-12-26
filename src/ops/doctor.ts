@@ -5,7 +5,6 @@
 import { existsSync } from "node:fs";
 import type { Context } from "../context";
 import { type FailureClass, FleetError, toFleetError } from "../errors";
-import { describeInstance, verifyAccount } from "../providers/ec2";
 import {
   missingRexFeatures,
   REX_APP_ACTION,
@@ -298,7 +297,7 @@ export async function doctor(
     failure ??= failed;
   };
 
-  if (record.provider === "aws") {
+  if (record.provider !== "ssh") {
     // The account and the provider state come before SSH: a stopped machine or an expired
     // login explains an SSH failure better than the SSH failure does.
     const account: Check = {
@@ -309,8 +308,8 @@ export async function doctor(
     checks.push(account);
     try {
       const m = managed(ctx, name, "inspect");
-      const accountId = await verifyAccount(ctx, m.scope, m.account.account_id);
-      const view = await describeInstance(ctx, m.scope, m.instanceId);
+      const accountId = await m.provider.verifyAccount(ctx, m.scope, m.account.account_id);
+      const view = await m.provider.inspect(ctx, m.scope, m.instanceId);
       if (!view || view.state === "terminated") {
         fail(
           account,

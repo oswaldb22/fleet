@@ -1,6 +1,6 @@
 import type { Context } from "../context";
 import { FleetError, toFleetError, usageError } from "../errors";
-import { callerIdentity } from "../providers/aws";
+import { isProviderName, PROVIDER_NAMES, providerFor } from "../providers";
 import { type AccountRecord, loadAccounts, saveAccount } from "../state/accounts";
 import { validateName } from "../state/hosts";
 
@@ -17,12 +17,12 @@ export interface AddAccountInput {
  */
 export async function addAccount(ctx: Context, input: AddAccountInput) {
   const alias = validateName(input.alias, "account alias");
-  if (input.provider !== "aws") {
+  if (!isProviderName(input.provider)) {
     throw usageError(
       input.provider === undefined
         ? "--provider is required."
         : `Unknown provider ${input.provider}.`,
-      "Use --provider aws.",
+      `Use --provider ${PROVIDER_NAMES.join(" or --provider ")}.`,
     );
   }
   if (!input.profile)
@@ -33,11 +33,10 @@ export async function addAccount(ctx: Context, input: AddAccountInput) {
       "Use the profile's name from ~/.aws/config.",
     );
   }
-  const record: AccountRecord = { provider: "aws", profile: input.profile };
+  const record: AccountRecord = { provider: input.provider, profile: input.profile };
   let warning: string | undefined;
   try {
-    // Any region serves STS; the profile's own region is not needed for identity.
-    const identity = await callerIdentity(ctx, { profile: input.profile, region: "us-east-1" });
+    const identity = await providerFor(input.provider).accountIdentity(ctx, input.profile);
     if (/^\d{12}$/.test(identity.account)) record.account_id = identity.account;
   } catch (error) {
     const e = toFleetError(error);

@@ -27,8 +27,8 @@ export interface AddRequest {
   ssh?: string;
   sessions?: string;
   rexHost?: string;
-  /** For an imported EC2 instance: its verified identity and ownership. */
-  managed?: Pick<HostRecord, "account" | "region" | "resource_id" | "ownership">;
+  /** For an imported provider machine: its verified identity and ownership. */
+  managed?: Pick<HostRecord, "provider" | "account" | "region" | "resource_id" | "ownership">;
 }
 
 export interface AddResult {
@@ -241,7 +241,9 @@ export async function addHost(ctx: Context, req: AddRequest): Promise<AddResult>
     ssh_target: target,
     sessions: requested,
     rex_host: req.rexHost,
-    ...(req.managed ? { provider: "aws" as const, resource_id: req.managed.resource_id } : {}),
+    ...(req.managed
+      ? { provider: req.managed.provider, resource_id: req.managed.resource_id }
+      : {}),
   };
 
   return withLock(ctx, `host-${name}`, async () => {
@@ -282,7 +284,7 @@ export async function addHost(ctx: Context, req: AddRequest): Promise<AddResult>
     } else if (!found[sessions]) throw backendMissing(target, sessions, found, "add");
 
     const host: HostRecord = {
-      provider: req.managed ? "aws" : "ssh",
+      provider: req.managed?.provider ?? "ssh",
       ownership: req.managed?.ownership ?? "adopted",
       ...(req.managed
         ? {
@@ -516,7 +518,7 @@ export async function listHosts(ctx: Context): Promise<HostRow[]> {
   const names = Object.keys(hosts).sort();
   return mapLimit(names, LIST_CONCURRENCY, async (name) => {
     const host = hosts[name] as HostRecord;
-    const provider = host.provider === "aws" ? await providerState(ctx, name) : null;
+    const provider = host.provider !== "ssh" ? await providerState(ctx, name) : null;
     // A stopped machine cannot answer SSH; listing never starts it.
     const check =
       provider && (provider.state === "stopped" || provider.state === "stopping")
@@ -527,7 +529,7 @@ export async function listHosts(ctx: Context): Promise<HostRow[]> {
       provider: host.provider,
       account: host.account ?? null,
       state: provider?.state ?? null,
-      lifecycle: host.provider === "aws" ? (host.state ?? "ready") : null,
+      lifecycle: host.provider !== "ssh" ? (host.state ?? "ready") : null,
       uptimeSeconds: provider?.uptimeSeconds ?? null,
       backend: host.sessions,
       sshTarget: host.ssh_target,
