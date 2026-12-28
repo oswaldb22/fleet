@@ -120,20 +120,26 @@ A failure has `"ok":false` and an `error` with a stable `code`. The JSON above i
 
 ## Install, upgrade and uninstall
 
-Fleet needs [Bun](https://bun.com) at the exact version pinned in `package.json` (`packageManager`), currently 1.4.5. Upgrade an older Bun with `bun upgrade` (official installer) or `brew upgrade bun` (Homebrew).
+```sh
+curl -fsSL https://raw.githubusercontent.com/oswaldb22/fleet/main/install.sh | bash
+fleet --version
+```
+
+The script needs `git`. It fetches the source into `~/.local/share/fleet`, compiles it and installs one binary at `~/.local/bin/fleet`. Fleet builds with [Bun](https://bun.com) at the exact version pinned in `package.json`: the script uses yours when it matches, and otherwise downloads that version into `~/.local/share/fleet/bun`, checks it against Bun's published checksums and leaves your own Bun alone. It never uses sudo. Read it first if you like: [install.sh](install.sh).
+
+- **Upgrade:** run the same line again.
+- **Uninstall:** `rm -r ~/.local/bin/fleet ~/.local/share/fleet ~/.config/fleet`. Fleet leaves nothing else behind, except the agent skill if `fleet init` installed it (`rm -r ~/.claude/skills/fleet`). Keychain items under the `fleet/` services, if you created any, are removed with Keychain Access.
+- **Options:** `FLEET_INSTALL_DIR` installs somewhere other than `~/.local/bin`, and `FLEET_REF` builds a branch, tag or commit other than `main`. Put them on `bash`: `curl ... | FLEET_REF=my-branch bash`.
+
+### From a checkout
 
 ```sh
 git clone https://github.com/oswaldb22/fleet.git && cd fleet
 bun install            # dev dependencies, from the lockfile
 bun run install:bin    # compile for this machine and install ~/.local/bin/fleet
-fleet --version
 ```
 
-- **Upgrade:** pull, then run `bun run install:bin` again. It replaces the binary in place.
-- **Uninstall:** `rm ~/.local/bin/fleet ~/.config/fleet -r`. Fleet leaves nothing else behind, except the agent skill if `fleet init` installed it (`rm -r ~/.claude/skills/fleet`). Keychain items under the `fleet/` services, if you created any, are removed with Keychain Access.
-- Set `FLEET_INSTALL_DIR` to install somewhere other than `~/.local/bin`.
-
-The script is `install:bin` rather than `install` because Bun runs a root `install` script on every `bun install`.
+This needs the pinned Bun on your `PATH`; upgrade an older one with `bun upgrade` or `brew upgrade bun`. Pull and run `bun run install:bin` again to upgrade. The script is `install:bin` rather than `install` because Bun runs a root `install` script on every `bun install`.
 
 ## Set up
 
