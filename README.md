@@ -79,6 +79,16 @@ fleet exec home-pi --secrets github -- gh auth status
 
 The value goes to the remote process over SSH's stdin. It is never put in an argument list or written to the host's disk.
 
+### Run Claude Code in a session without logging in on the host
+
+```sh
+claude setup-token                                  # on the Mac: browser login, prints a long-lived token
+fleet secrets set claude CLAUDE_CODE_OAUTH_TOKEN    # paste it at the hidden prompt
+fleet open home-pi --session work --secrets claude
+```
+
+`claude` in that session is signed in to your Claude subscription. This needs a tmux host and a session that `open` creates: a Rex session cannot receive secrets, and an existing session gets nothing. Every process of that user on the host can read the token while the session lives, so use it on hosts you trust.
+
 ### Hand a ticket to a coding agent
 
 ```sh
